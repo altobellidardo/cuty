@@ -60,9 +60,18 @@ Cuty follows Hexagonal Architecture (Ports & Adapters) across three workspace cr
 
 | Crate | Responsibility |
 |-------|----------------|
-| [`crates/cuty-core`](crates/cuty-core) | Pure domain logic: fuzzy search, frecency ranking, math parser, color converter, currency parser, clipboard history, symbols catalog, text input, and `config.toml` parsing. Fully unit-tested with zero OS dependencies. |
+| [`crates/cuty-core`](crates/cuty-core) | Pure domain logic: fuzzy search, frecency ranking, math parser, color converter, currency parser, clipboard history, symbols catalog, text input, and `config.toml` parsing. Fully unit-tested (38 tests) with zero OS dependencies. |
 | [`crates/cuty-platform`](crates/cuty-platform) | Windows OS adapters: Win32 hotkey & tray controller, `AddClipboardFormatListener`, STA app launcher, icon extractor/cache, `winhttp.dll` rate fetcher, live color preview pill, `BitBlt` QR scanner, Win32 system monitor, and working-set memory trimming. |
-| [`crates/cuty-ui`](crates/cuty-ui) | GPUI desktop interface: frameless double-bezel dark window, themes, keyboard navigation, and on-demand async tasks (zero background timers while hidden). |
+| [`crates/cuty-ui`](crates/cuty-ui) | Modular GPUI interface: `theme.rs`, `components.rs`, and focused view modules (`views/launcher.rs`, `clipboard.rs`, `sysmon.rs`, `color.rs`, `qr.rs`, `settings.rs`). |
+
+## Engineering Highlights
+
+| Goal | Implementation & Measured Result |
+|------|----------------------------------|
+| **~2 MB Idle RAM / ~5 MB Active** | On `hide()`, Cuty drops transient buffers (`Vec::new()`), cancels all async tasks, compacts the process heap (`HeapCompact`), and trims unused working-set pages (`SetProcessWorkingSetSizeEx`) — dropping idle RAM from ~25 MB to **~2 MB** with instant reopen. |
+| **0% Idle CPU** | Zero polling loops: global hotkeys (`RegisterHotKey`), system tray (`Shell_NotifyIconW`), and clipboard history (`AddClipboardFormatListener`) run on a single Win32 message loop (`GetMessageW`), while cursor blink and System Monitor timers only exist while their views are visible. |
+| **Native Windows Polish (No Electron)** | Frameless GPUI Direct3D11 window with Win32 DWM attributes (`DWMNCRP_DISABLED`, `DWMWCP_DONOTROUND`, `DWMWA_COLOR_NONE`), hidden from Taskbar/`Alt+Tab` (`WS_EX_TOOLWINDOW`), and STA COM `ShellExecuteExW` + `AllowSetForegroundWindow` for reliable app focus. |
+| **Zero-Dependency Local Utilities** | Offline QR decoding (`BitBlt` + `rqrr`), native Win32/GDI floating eyedropper preview pill, WinRT Bluetooth radio toggle, and `winhttp.dll` currency fetching — keeping the release binary compact (`opt-level = "s"`, thin LTO, stripped). |
 
 ## Configuration
 
