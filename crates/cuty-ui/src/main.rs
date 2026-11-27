@@ -19,7 +19,7 @@ use cuty_platform::{
     read_from_clipboard, resize_and_center_window, save_clipboard_history, save_config,
     save_usage_stats, show_window, start_background_controller, sync_launch_at_login,
     sysmon::{CpuSample, SystemSnapshot, kill_process, sample_system},
-    toggle_bluetooth_async, toggle_mute,
+    toggle_bluetooth_async, toggle_mute, trim_process_memory,
 };
 use gpui::prelude::FluentBuilder;
 use gpui::*;
@@ -159,6 +159,8 @@ struct CutyLauncher {
     scroll_offset: usize,
     cursor_visible: bool,
     error_message: Option<String>,
+    _blink_task: Option<Task<()>>,
+    _sysmon_task: Option<Task<()>>,
 }
 
 impl CutyLauncher {
@@ -280,8 +282,42 @@ impl CutyLauncher {
             }
         }
 
-        // Cursor blink timer: does zero work and triggers zero redraws while hidden.
-        cx.spawn(async move |this, cx| {
+        let mut launcher = Self {
+            hwnd,
+            window_handle: window.window_handle(),
+            focus_handle,
+            _activation_sub: activation_sub,
+            is_visible: true,
+            view_mode: ViewMode::Launcher,
+            config,
+            input: TextInput::default(),
+            items,
+            icons: HashMap::new(),
+            rates,
+            clipboard,
+            sysmon: SystemSnapshot::default(),
+            prev_cpu: None,
+            picked_color: None,
+            qr_results: Vec::new(),
+            usage,
+            matches: Vec::new(),
+            selected_index: 0,
+            scroll_offset: 0,
+            cursor_visible: true,
+            error_message,
+            _blink_task: None,
+            _sysmon_task: None,
+        };
+        launcher.recompute_matches();
+        launcher.start_blink_task(cx);
+        launcher
+    }
+
+    fn start_blink_task(&mut self, cx: &mut Context<Self>) {
+        if self._blink_task.is_some() {
+            return;
+        }
+        self._blink_task = Some(cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor()
                     .timer(Duration::from_millis(530))
@@ -295,11 +331,14 @@ impl CutyLauncher {
                     break;
                 };
             }
-        })
-        .detach();
+        }));
+    }
 
-        // Live System Monitor refresh loop: zero work unless SystemMonitor view is open & visible.
-        cx.spawn(async move |this, cx| {
+    fn start_sysmon_task(&mut self, cx: &mut Context<Self>) {
+        if self._sysmon_task.is_some() {
+            return;
+        }
+        self._sysmon_task = Some(cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor()
                     .timer(Duration::from_millis(1000))
@@ -325,37 +364,11 @@ impl CutyLauncher {
                         launcher.prev_cpu = Some(sample);
                         cx.notify();
                     });
+                } else {
+                    break;
                 }
             }
-        })
-        .detach();
-
-        let mut launcher = Self {
-            hwnd,
-            window_handle: window.window_handle(),
-            focus_handle,
-            _activation_sub: activation_sub,
-            is_visible: true,
-            view_mode: ViewMode::Launcher,
-            config,
-            input: TextInput::default(),
-            items,
-            icons: HashMap::new(),
-            rates,
-            clipboard,
-            sysmon: SystemSnapshot::default(),
-            prev_cpu: None,
-            picked_color: None,
-            qr_results: Vec::new(),
-            usage,
-            matches: Vec::new(),
-            selected_index: 0,
-            scroll_offset: 0,
-            cursor_visible: true,
-            error_message,
-        };
-        launcher.recompute_matches();
-        launcher
+        }));
     }
 
     fn palette(&self) -> ThemePalette {
@@ -391,9 +404,14 @@ impl CutyLauncher {
     fn hide(&mut self, cx: &mut Context<Self>) {
         self.is_visible = false;
         self.view_mode = ViewMode::Launcher;
+        self._blink_task = None;
+        self._sysmon_task = None;
+        self.qr_results = Vec::new();
+        self.sysmon.top_processes = Vec::new();
         if let Some(hwnd) = self.hwnd {
             hide_window(hwnd);
         }
+        trim_process_memory();
         cx.notify();
     }
 
@@ -404,6 +422,7 @@ impl CutyLauncher {
         self.error_message = None;
         self.cursor_visible = true;
         self.recompute_matches();
+        self.start_blink_task(cx);
         if let Some(hwnd) = self.hwnd {
             show_window(hwnd);
         }
@@ -591,6 +610,7 @@ impl CutyLauncher {
                 let (snap, sample) = sample_system(self.prev_cpu);
                 self.sysmon = snap;
                 self.prev_cpu = Some(sample);
+                self.start_sysmon_task(cx);
                 cx.notify();
             }
             ItemAction::OpenClipboard => {
@@ -659,8 +679,10 @@ impl CutyLauncher {
             match key {
                 "escape" | "backspace" => {
                     self.view_mode = ViewMode::Launcher;
+                    self.qr_results = Vec::new();
                     self.input.clear();
                     self.recompute_matches();
+                    self.start_blink_task(cx);
                 }
                 "up" => {
                     self.selected_index = self.selected_index.saturating_sub(1);
@@ -695,8 +717,10 @@ impl CutyLauncher {
             match key {
                 "escape" | "backspace" => {
                     self.view_mode = ViewMode::Launcher;
+                    self.qr_results = Vec::new();
                     self.input.clear();
                     self.recompute_matches();
+                    self.start_blink_task(cx);
                 }
                 "up" => self.selected_index = self.selected_index.saturating_sub(1),
                 "down" => {
@@ -728,8 +752,11 @@ impl CutyLauncher {
             match key {
                 "escape" | "backspace" => {
                     self.view_mode = ViewMode::Launcher;
+                    self._sysmon_task = None;
+                    self.sysmon.top_processes = Vec::new();
                     self.input.clear();
                     self.recompute_matches();
+                    self.start_blink_task(cx);
                 }
                 "up" => {
                     self.selected_index = self.selected_index.saturating_sub(1);
@@ -1122,6 +1149,7 @@ impl CutyLauncher {
                                             .id(("qr-open", idx))
                                             .cursor_pointer()
                                             .on_click(cx.listener(move |this, _, _, cx| {
+                                                cx.stop_propagation();
                                                 if launch_target(&open_val).is_ok() {
                                                     this.hide(cx);
                                                 }

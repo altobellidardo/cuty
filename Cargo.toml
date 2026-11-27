@@ -15,7 +15,7 @@ license = "MIT"
 debug = "line-tables-only"
 
 [profile.release]
-opt-level = 3
+opt-level = "s"
 lto = "thin"
 panic = "abort"
 strip = true

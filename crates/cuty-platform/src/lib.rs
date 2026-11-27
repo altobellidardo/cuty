@@ -318,6 +318,35 @@ pub fn configure_launcher_window() -> Option<isize> {
     }
 }
 
+/// Compacts the process heap and hints Windows to trim unused pages from the working set.
+/// Ideal when the launcher hides to the background so idle RAM drops to a few megabytes.
+pub fn trim_process_memory() {
+    #[cfg(target_os = "windows")]
+    {
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn GetCurrentProcess() -> isize;
+            fn GetProcessHeap() -> isize;
+            fn HeapCompact(h_heap: isize, dw_flags: u32) -> usize;
+            fn SetProcessWorkingSetSizeEx(
+                h_process: isize,
+                dw_minimum_working_set_size: usize,
+                dw_maximum_working_set_size: usize,
+                flags: u32,
+            ) -> i32;
+        }
+
+        // SAFETY: Standard Win32 hints on the current process and default process heap.
+        unsafe {
+            let heap = GetProcessHeap();
+            if heap != 0 {
+                let _ = HeapCompact(heap, 0);
+            }
+            let _ = SetProcessWorkingSetSizeEx(GetCurrentProcess(), usize::MAX, usize::MAX, 0);
+        }
+    }
+}
+
 /// Hides the launcher window without terminating the background process.
 pub fn hide_window(hwnd: isize) {
     #[cfg(target_os = "windows")]
