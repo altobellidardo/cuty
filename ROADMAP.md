@@ -25,7 +25,7 @@ Windows-first desktop launcher built 100% in Rust with `gpui` and Hexagonal Arch
   - [x] Up-to-date currency converter with **Argentina rates**: USD Oficial, USD Blue, and USD Cripto via native `winhttp.dll` (`dolarapi.com`) with 15-min local cache & offline fallback.
 - [x] **Web Search**: Direct Google search fallback when typing any query (plus instant `g <query>` / `google <query>` shortcut) opened in the default browser.
 - [ ] **Ask Gemini (Policy-Compliant)**: Fast inline Q&A supporting two official backends — (1) local official Google **Gemini CLI** (`gemini -p "<prompt>" --output-format json`, works with your Google AI Pro/Ultra subscription login without scraping or touching OAuth tokens) or (2) official Gemini REST API (`generativelanguage.googleapis.com`, BYOK via `GEMINI_API_KEY`).
-- [ ] **#3 Clipboard History**: Persistent searchable history (SQLite) with secret/token filtering and instant paste/copy.
+- [x] **#3 Clipboard History**: Persistent searchable history (`%APPDATA%\cuty\clipboard.txt`) via event-driven Win32 `AddClipboardFormatListener` (0% idle CPU) with instant copy, delete, and clear.
 
 ### Phase 3 — System, Visual & Symbol Tools
 - [ ] **System Resource Monitor**: Lightweight live view of CPU/RAM usage and top processes directly inside Cuty.

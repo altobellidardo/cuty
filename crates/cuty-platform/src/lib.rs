@@ -6,7 +6,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 
-use cuty_core::{Config, ItemAction, LauncherItem, UsageStats};
+use cuty_core::{Config, ItemAction, LauncherItem, UsageStats, clipboard::ClipboardHistory};
 
 const MAX_SCAN_DEPTH: usize = 4;
 
@@ -16,6 +16,7 @@ pub enum BackgroundEvent {
     ToggleLauncher,
     ShowLauncher,
     ReloadApps,
+    ClipboardChanged,
     Quit,
 }
 
@@ -591,6 +592,7 @@ mod win_tray {
     const WM_APP: u32 = 0x8000;
     const WM_TRAYICON: u32 = WM_APP + 1;
     const WM_HOTKEY: u32 = 0x0312;
+    const WM_CLIPBOARDUPDATE: u32 = 0x031D;
     const WM_COMMAND: u32 = 0x0111;
     const WM_DESTROY: u32 = 0x0002;
     const WM_LBUTTONUP: isize = 0x0202;
@@ -711,6 +713,8 @@ mod win_tray {
         fn GetCursorPos(lp_point: *mut Point) -> i32;
         fn SetForegroundWindow(hwnd: isize) -> i32;
         fn PostMessageW(hwnd: isize, msg: u32, w_param: usize, l_param: isize) -> i32;
+        fn AddClipboardFormatListener(hwnd: isize) -> i32;
+        fn RemoveClipboardFormatListener(hwnd: isize) -> i32;
     }
 
     #[link(name = "shell32")]
@@ -777,6 +781,12 @@ mod win_tray {
                 WM_HOTKEY if w_param == HOTKEY_ID as usize => {
                     if let Some(tx) = EVENT_TX.get() {
                         let _ = tx.send(BackgroundEvent::ToggleLauncher);
+                    }
+                    0
+                }
+                WM_CLIPBOARDUPDATE => {
+                    if let Some(tx) = EVENT_TX.get() {
+                        let _ = tx.send(BackgroundEvent::ClipboardChanged);
                     }
                     0
                 }
@@ -877,6 +887,7 @@ mod win_tray {
                 return;
             }
             TRAY_HWND.store(hwnd, Ordering::Release);
+            let _ = AddClipboardFormatListener(hwnd);
 
             // Load embedded icon resource #1 from cuty.rc (falls back to default app icon).
             let mut h_icon = LoadIconW(h_instance, 1usize as *const u16);
@@ -913,6 +924,7 @@ mod win_tray {
                 let _ = DispatchMessageW(&raw const msg);
             }
 
+            let _ = RemoveClipboardFormatListener(hwnd);
             let _ = UnregisterHotKey(hwnd, HOTKEY_ID);
             remove_tray_icon(hwnd);
         });
@@ -1133,6 +1145,33 @@ pub fn read_from_clipboard() -> Option<String> {
     {
         None
     }
+}
+
+/// Loads persisted clipboard history from `%APPDATA%\cuty\clipboard.txt`.
+pub fn load_clipboard_history() -> ClipboardHistory {
+    let Some(path) = clipboard_history_path() else {
+        return ClipboardHistory::default();
+    };
+    fs::read_to_string(path)
+        .map(|content| ClipboardHistory::from_storage(&content))
+        .unwrap_or_default()
+}
+
+/// Saves clipboard history to `%APPDATA%\cuty\clipboard.txt`.
+pub fn save_clipboard_history(history: &ClipboardHistory) {
+    let Some(path) = clipboard_history_path() else {
+        return;
+    };
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let _ = fs::write(path, history.to_storage());
+}
+
+fn clipboard_history_path() -> Option<PathBuf> {
+    std::env::var("APPDATA")
+        .ok()
+        .map(|dir| PathBuf::from(dir).join("cuty").join("clipboard.txt"))
 }
 
 /// Loads persisted usage stats from `%APPDATA%\cuty\usage.tsv`.

@@ -104,7 +104,7 @@ pub fn search_symbols_scored(query: &str) -> Vec<(i32, LauncherItem)> {
             score,
             LauncherItem {
                 id: format!("sym:{}", entry.glyph),
-                title: format!("{}   {}", entry.glyph, entry.name),
+                title: entry.name.to_owned(),
                 subtitle: subtitle.to_owned(),
                 action: ItemAction::CopyToClipboard(entry.glyph.to_owned()),
             },

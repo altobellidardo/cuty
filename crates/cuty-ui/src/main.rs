@@ -7,16 +7,18 @@ use std::time::Duration;
 
 use cuty_core::{
     Config, ItemAction, LauncherItem, ResolvedEntry, SizePreset, ThemePreset, UsageStats,
-    currency::DollarRates, input::TextInput, resolve_query,
+    clipboard::ClipboardHistory, currency::DollarRates, input::TextInput, resolve_query,
 };
 use cuty_platform::{
     BackgroundEvent, cleanup_tray, config_path, configure_launcher_window, copy_to_clipboard,
     discover_apps, hide_window, icons::load_or_extract_icons, launch_target,
-    load_or_create_config, load_usage_stats,
+    load_clipboard_history, load_or_create_config, load_usage_stats,
     rates::{load_cached_rates, refresh_rates_if_stale},
-    read_from_clipboard, resize_and_center_window, save_config, save_usage_stats, show_window,
-    start_background_controller, sync_launch_at_login, toggle_bluetooth_async, toggle_mute,
+    read_from_clipboard, resize_and_center_window, save_clipboard_history, save_config,
+    save_usage_stats, show_window, start_background_controller, sync_launch_at_login,
+    toggle_bluetooth_async, toggle_mute,
 };
+use gpui::prelude::FluentBuilder;
 use gpui::*;
 
 const CALC_CARD_HEIGHT: f32 = 96.0;
@@ -53,6 +55,8 @@ struct ThemePalette {
     surface: u32,
     inner_border: u32,
     elevated: u32,
+    active_row_bg: u32,
+    active_row_border: u32,
     hover: u32,
     subtle_border: u32,
     accent: u32,
@@ -63,13 +67,15 @@ impl ThemePalette {
     fn from_preset(preset: ThemePreset) -> Self {
         match preset {
             ThemePreset::Obsidian => Self {
-                outer_bg: 0x101013,
-                outer_border: 0x27272d,
-                surface: 0x18181b,
-                inner_border: 0x3a3a42,
-                elevated: 0x27272a,
-                hover: 0x202026,
-                subtle_border: 0x3f3f46,
+                outer_bg: 0x101014,
+                outer_border: 0x27272e,
+                surface: 0x17171c,
+                inner_border: 0x383842,
+                elevated: 0x222229,
+                active_row_bg: 0x182936,
+                active_row_border: 0x28475c,
+                hover: 0x1e1e25,
+                subtle_border: 0x3b3b45,
                 accent: 0x38bdf8,
                 selection_bg: 0x0369a1cc,
             },
@@ -79,6 +85,8 @@ impl ThemePalette {
                 surface: 0x12121f,
                 inner_border: 0x333352,
                 elevated: 0x1e1e33,
+                active_row_bg: 0x221d3d,
+                active_row_border: 0x3e336b,
                 hover: 0x18182a,
                 subtle_border: 0x363656,
                 accent: 0xa78bfa,
@@ -90,6 +98,8 @@ impl ThemePalette {
                 surface: 0x252a34,
                 inner_border: 0x434c5e,
                 elevated: 0x313846,
+                active_row_bg: 0x283c4a,
+                active_row_border: 0x3f5f75,
                 hover: 0x2b313e,
                 subtle_border: 0x4c566a,
                 accent: 0x88c0d0,
@@ -101,6 +111,8 @@ impl ThemePalette {
                 surface: 0x1b1419,
                 inner_border: 0x473340,
                 elevated: 0x291e26,
+                active_row_bg: 0x331a26,
+                active_row_border: 0x5c2d42,
                 hover: 0x22181f,
                 subtle_border: 0x4d3745,
                 accent: 0xfb7185,
@@ -113,6 +125,7 @@ impl ThemePalette {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ViewMode {
     Launcher,
+    Clipboard,
     Settings,
 }
 
@@ -127,6 +140,7 @@ struct CutyLauncher {
     items: Vec<LauncherItem>,
     icons: HashMap<String, PathBuf>,
     rates: Option<DollarRates>,
+    clipboard: ClipboardHistory,
     usage: UsageStats,
     /// Cached resolved results: recomputed only when `input`, `items`, or `rates` change.
     matches: Vec<ResolvedEntry>,
@@ -147,6 +161,12 @@ impl CutyLauncher {
         let items = discover_apps();
         let usage = load_usage_stats();
         let rates = load_cached_rates();
+        let mut clipboard = load_clipboard_history();
+        if let Some(current) = read_from_clipboard()
+            && clipboard.push(current)
+        {
+            save_clipboard_history(&clipboard);
+        }
 
         // Refresh Argentina USD rates in the background if missing or older than 15 minutes.
         cx.spawn(async move |this, cx| {
@@ -221,6 +241,16 @@ impl CutyLauncher {
                                 BackgroundEvent::ReloadApps => {
                                     launcher.reload_apps(cx);
                                 }
+                                BackgroundEvent::ClipboardChanged => {
+                                    if let Some(text) = read_from_clipboard()
+                                        && launcher.clipboard.push(text)
+                                    {
+                                        save_clipboard_history(&launcher.clipboard);
+                                        if launcher.view_mode == ViewMode::Clipboard {
+                                            cx.notify();
+                                        }
+                                    }
+                                }
                                 BackgroundEvent::Quit => {
                                     cleanup_tray();
                                     cx.quit();
@@ -246,7 +276,7 @@ impl CutyLauncher {
                     .timer(Duration::from_millis(530))
                     .await;
                 let Ok(()) = this.update(cx, |launcher, cx| {
-                    if launcher.is_visible && launcher.view_mode == ViewMode::Launcher {
+                    if launcher.is_visible && launcher.view_mode != ViewMode::Settings {
                         launcher.cursor_visible = !launcher.cursor_visible;
                         cx.notify();
                     }
@@ -268,6 +298,7 @@ impl CutyLauncher {
             items,
             icons: HashMap::new(),
             rates,
+            clipboard,
             usage,
             matches: Vec::new(),
             selected_index: 0,
@@ -427,6 +458,14 @@ impl CutyLauncher {
                 toggle_mute();
                 self.hide(cx);
             }
+            ItemAction::OpenClipboard => {
+                self.view_mode = ViewMode::Clipboard;
+                self.input.clear();
+                self.selected_index = 0;
+                self.scroll_offset = 0;
+                self.error_message = None;
+                cx.notify();
+            }
             ItemAction::OpenSettings => {
                 self.view_mode = ViewMode::Settings;
                 self.error_message = None;
@@ -477,6 +516,11 @@ impl CutyLauncher {
                 self.recompute_matches();
                 cx.notify();
             }
+            return;
+        }
+
+        if self.view_mode == ViewMode::Clipboard {
+            self.handle_clipboard_key_down(key, mods, &event.keystroke.key_char, cx);
             return;
         }
 
@@ -589,6 +633,395 @@ impl CutyLauncher {
         cx.notify();
     }
 
+    fn handle_clipboard_key_down(
+        &mut self,
+        key: &str,
+        mods: Modifiers,
+        key_char: &Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let visible_rows = self.visible_rows();
+        let hits: Vec<(usize, String)> = self
+            .clipboard
+            .search(self.input.text())
+            .into_iter()
+            .map(|(i, s)| (i, s.to_owned()))
+            .collect();
+
+        if mods.control && !mods.alt && !mods.platform {
+            match key.to_ascii_lowercase().as_str() {
+                "a" => {
+                    self.input.select_all();
+                    cx.notify();
+                    return;
+                }
+                "backspace" => {
+                    if self.input.backspace_word() {
+                        self.selected_index = 0;
+                        self.scroll_offset = 0;
+                        cx.notify();
+                    }
+                    return;
+                }
+                _ => {}
+            }
+        }
+
+        match key {
+            "escape" => {
+                self.view_mode = ViewMode::Launcher;
+                self.input.clear();
+                self.recompute_matches();
+            }
+            "backspace" => {
+                if self.input.backspace() {
+                    self.selected_index = 0;
+                    self.scroll_offset = 0;
+                }
+            }
+            "delete" => {
+                if let Some((orig_idx, _)) = hits.get(self.selected_index)
+                    && self.clipboard.remove(*orig_idx)
+                {
+                    save_clipboard_history(&self.clipboard);
+                    let new_len = hits.len().saturating_sub(1);
+                    if new_len > 0 && self.selected_index >= new_len {
+                        self.selected_index = new_len - 1;
+                    }
+                }
+            }
+            "left" => self.input.move_left(mods.shift),
+            "right" => self.input.move_right(mods.shift),
+            "home" => self.input.move_home(mods.shift),
+            "end" => self.input.move_end(mods.shift),
+            "space" if !mods.control && !mods.alt && !mods.platform => {
+                if self.input.insert_str(" ") {
+                    self.selected_index = 0;
+                    self.scroll_offset = 0;
+                }
+            }
+            "up" => {
+                self.selected_index = self.selected_index.saturating_sub(1);
+                if self.selected_index < self.scroll_offset {
+                    self.scroll_offset = self.selected_index;
+                }
+            }
+            "down" => {
+                let total = hits.len();
+                if total > 0 && self.selected_index + 1 < total {
+                    self.selected_index += 1;
+                    if self.selected_index >= self.scroll_offset + visible_rows {
+                        self.scroll_offset = self.selected_index + 1 - visible_rows;
+                    }
+                }
+            }
+            "enter" | "return" => {
+                if let Some((_, text)) = hits.get(self.selected_index) {
+                    if copy_to_clipboard(text).is_ok() {
+                        self.hide(cx);
+                        return;
+                    }
+                }
+            }
+            _ => {
+                if !mods.control
+                    && !mods.alt
+                    && !mods.platform
+                    && let Some(ch) = key_char
+                    && !ch.chars().any(char::is_control)
+                {
+                    if self.input.insert_str(ch) {
+                        self.selected_index = 0;
+                        self.scroll_offset = 0;
+                    }
+                }
+            }
+        }
+
+        cx.notify();
+    }
+
+    fn render_clipboard_view(&self, cx: &mut Context<Self>) -> Div {
+        let p = self.palette();
+        let visible_rows = self.visible_rows();
+        let list_h = list_height(self.config.size);
+
+        let hits: Vec<(usize, String)> = self
+            .clipboard
+            .search(self.input.text())
+            .into_iter()
+            .map(|(i, s)| (i, s.to_owned()))
+            .collect();
+        let total = hits.len();
+
+        let selected_index = if total == 0 {
+            0
+        } else {
+            self.selected_index.min(total - 1)
+        };
+        let max_offset = total.saturating_sub(visible_rows);
+        let scroll_offset = self.scroll_offset.min(max_offset);
+        let visible_end = (scroll_offset + visible_rows).min(total);
+
+        let query_display = if self.input.is_empty() {
+            div()
+                .flex()
+                .flex_1()
+                .min_w_0()
+                .overflow_hidden()
+                .items_center()
+                .child(caret(self.cursor_visible, p.accent))
+                .child(
+                    div()
+                        .pl_0p5()
+                        .text_color(rgb(0x71717a))
+                        .child("Filter clipboard history..."),
+                )
+        } else {
+            let nbsp = |s: &str| s.replace(' ', "\u{00A0}");
+            let full_visual = nbsp(self.input.text());
+            let (before, selected, _after) = self.input.render_parts();
+
+            let mut overlay = div().absolute().inset_0().flex().items_center();
+            if !before.is_empty() {
+                overlay = overlay.child(div().text_color(rgba(0x00000000)).child(nbsp(before)));
+            }
+            if let Some(sel) = selected {
+                overlay = overlay.child(
+                    div()
+                        .bg(rgba(p.selection_bg))
+                        .text_color(rgb(0xffffff))
+                        .rounded_sm()
+                        .child(nbsp(sel)),
+                );
+            } else {
+                overlay = overlay.child(caret(self.cursor_visible, p.accent));
+            }
+
+            div()
+                .relative()
+                .flex()
+                .flex_1()
+                .min_w_0()
+                .overflow_hidden()
+                .items_center()
+                .child(div().text_color(rgb(0xf4f4f5)).child(full_visual))
+                .child(overlay)
+        };
+
+        let list_el = if total == 0 {
+            div()
+                .flex()
+                .h(px(list_h))
+                .flex_shrink_0()
+                .items_center()
+                .justify_center()
+                .text_sm()
+                .text_color(rgb(0x71717a))
+                .child("Clipboard history is empty")
+        } else {
+            let rows: Vec<_> = hits[scroll_offset..visible_end]
+                .iter()
+                .enumerate()
+                .map(|(offset, (_, text))| {
+                    let idx = scroll_offset + offset;
+                    let is_selected = idx == selected_index;
+                    let preview = ClipboardHistory::preview(text);
+                    let char_meta = format!("{} chars", text.chars().count());
+                    let text_to_copy = text.clone();
+
+                    div()
+                        .id(("clip-row", idx))
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if copy_to_clipboard(&text_to_copy).is_ok() {
+                                this.hide(cx);
+                            }
+                        }))
+                        .flex()
+                        .flex_shrink_0()
+                        .h(px(ROW_HEIGHT))
+                        .items_center()
+                        .justify_between()
+                        .gap_3()
+                        .px_2p5()
+                        .rounded_lg()
+                        .border_1()
+                        .border_color(if is_selected {
+                            rgb(p.active_row_border)
+                        } else {
+                            rgb(p.surface)
+                        })
+                        .bg(if is_selected {
+                            rgb(p.active_row_bg)
+                        } else {
+                            rgb(p.surface)
+                        })
+                        .hover(move |style| {
+                            if is_selected {
+                                style
+                            } else {
+                                style.bg(rgb(p.hover))
+                            }
+                        })
+                        .child(
+                            div()
+                                .flex()
+                                .flex_1()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .items_center()
+                                .gap_2p5()
+                                .child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .w(px(3.0))
+                                        .h(px(16.0))
+                                        .rounded_full()
+                                        .bg(if is_selected {
+                                            rgb(p.accent)
+                                        } else {
+                                            rgba(0x00000000)
+                                        }),
+                                )
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .overflow_hidden()
+                                        .text_sm()
+                                        .text_color(rgb(0xf4f4f5))
+                                        .child(preview),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_shrink_0()
+                                .items_center()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(rgb(0x63636e))
+                                        .child(char_meta),
+                                )
+                                .when(is_selected, |el| {
+                                    el.child(
+                                        div()
+                                            .px_1p5()
+                                            .py_0p5()
+                                            .rounded_sm()
+                                            .bg(rgb(p.elevated))
+                                            .border_1()
+                                            .border_color(rgb(p.active_row_border))
+                                            .text_xs()
+                                            .text_color(rgb(p.accent))
+                                            .child("↵"),
+                                    )
+                                }),
+                        )
+                })
+                .collect();
+
+            div()
+                .flex()
+                .flex_col()
+                .h(px(list_h))
+                .flex_shrink_0()
+                .overflow_hidden()
+                .gap(px(ROW_GAP))
+                .children(rows)
+        };
+
+        div()
+            .flex()
+            .flex_col()
+            .size_full()
+            .bg(rgb(p.surface))
+            .border_1()
+            .border_color(rgb(p.inner_border))
+            .rounded(px(INNER_RADIUS))
+            .p(px(OUTER_PADDING))
+            .gap(px(SECTION_GAP))
+            .child(
+                div()
+                    .flex()
+                    .flex_shrink_0()
+                    .h(px(HEADER_HEIGHT))
+                    .items_center()
+                    .gap_2()
+                    .px_3()
+                    .rounded(px(10.0))
+                    .bg(rgb(p.elevated))
+                    .border_1()
+                    .border_color(rgb(p.subtle_border))
+                    .text_lg()
+                    .child(
+                        div()
+                            .id("clip-back-btn")
+                            .cursor_pointer()
+                            .flex_shrink_0()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.view_mode = ViewMode::Launcher;
+                                this.input.clear();
+                                this.recompute_matches();
+                                cx.notify();
+                            }))
+                            .px_2()
+                            .py_0p5()
+                            .rounded_md()
+                            .bg(rgb(p.hover))
+                            .text_xs()
+                            .text_color(rgb(p.accent))
+                            .child("←"),
+                    )
+                    .child(query_display)
+                    .child(
+                        div()
+                            .id("clip-clear-btn")
+                            .cursor_pointer()
+                            .flex_shrink_0()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.clipboard.clear();
+                                save_clipboard_history(&this.clipboard);
+                                this.selected_index = 0;
+                                this.scroll_offset = 0;
+                                cx.notify();
+                            }))
+                            .text_xs()
+                            .text_color(rgb(0x71717a))
+                            .child("Clear all"),
+                    ),
+            )
+            .child(list_el)
+            .child(
+                div()
+                    .flex()
+                    .flex_shrink_0()
+                    .h(px(FOOTER_HEIGHT))
+                    .items_center()
+                    .justify_between()
+                    .pt_2()
+                    .border_t_1()
+                    .border_color(rgb(p.elevated))
+                    .text_xs()
+                    .text_color(rgb(0x71717a))
+                    .child(format!("{total} items"))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(keycap("↵", p))
+                            .child("Copy")
+                            .child(keycap("Del", p))
+                            .child("Remove")
+                            .child(keycap("Esc", p))
+                            .child("Back"),
+                    ),
+            )
+    }
+
     fn render_result_row(
         &self,
         idx: usize,
@@ -599,6 +1032,40 @@ impl CutyLauncher {
         let p = self.palette();
         let item = &entry.item;
         let icon_el = render_row_icon(item, self.icons.get(&item.id), p);
+
+        let right_meta = if is_selected {
+            div()
+                .flex()
+                .flex_shrink_0()
+                .items_center()
+                .gap_2()
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(rgb(0xa1a1aa))
+                        .child(item.subtitle.clone()),
+                )
+                .child(
+                    div()
+                        .px_1p5()
+                        .py_0p5()
+                        .rounded_sm()
+                        .bg(rgb(p.elevated))
+                        .border_1()
+                        .border_color(rgb(p.active_row_border))
+                        .text_xs()
+                        .text_color(rgb(p.accent))
+                        .child("↵"),
+                )
+        } else {
+            div()
+                .flex()
+                .flex_shrink_0()
+                .items_center()
+                .text_xs()
+                .text_color(rgb(0x63636e))
+                .child(item.subtitle.clone())
+        };
 
         div()
             .id(("result-row", idx))
@@ -612,16 +1079,16 @@ impl CutyLauncher {
             .items_center()
             .justify_between()
             .gap_3()
-            .px_3()
-            .rounded_md()
-            .border_l_2()
+            .px_2p5()
+            .rounded_lg()
+            .border_1()
             .border_color(if is_selected {
-                rgb(p.accent)
+                rgb(p.active_row_border)
             } else {
                 rgb(p.surface)
             })
             .bg(if is_selected {
-                rgb(p.elevated)
+                rgb(p.active_row_bg)
             } else {
                 rgb(p.surface)
             })
@@ -640,6 +1107,18 @@ impl CutyLauncher {
                     .overflow_hidden()
                     .items_center()
                     .gap_2p5()
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .w(px(3.0))
+                            .h(px(16.0))
+                            .rounded_full()
+                            .bg(if is_selected {
+                                rgb(p.accent)
+                            } else {
+                                rgba(0x00000000)
+                            }),
+                    )
                     .child(icon_el)
                     .child(render_highlighted_title(
                         &item.title,
@@ -647,13 +1126,7 @@ impl CutyLauncher {
                         p.accent,
                     )),
             )
-            .child(
-                div()
-                    .flex_shrink_0()
-                    .text_xs()
-                    .text_color(rgb(0x71717a))
-                    .child(item.subtitle.clone()),
-            )
+            .child(right_meta)
     }
 
     fn render_currency_panel(
@@ -675,6 +1148,7 @@ impl CutyLauncher {
                     1 => rgb(0x38bdf8), // Blue
                     _ => rgb(0xc084fc), // Cripto
                 };
+                let short_name = name.strip_prefix("Dólar ").unwrap_or(name);
 
                 div()
                     .id(("fx-card", idx))
@@ -690,7 +1164,7 @@ impl CutyLauncher {
                     .p_3()
                     .rounded_lg()
                     .bg(if is_selected {
-                        rgb(p.elevated)
+                        rgb(p.active_row_bg)
                     } else {
                         rgb(p.hover)
                     })
@@ -714,31 +1188,53 @@ impl CutyLauncher {
                             .justify_between()
                             .child(
                                 div()
-                                    .text_xs()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(accent)
-                                    .child(name.clone()),
+                                    .flex()
+                                    .items_center()
+                                    .gap_1p5()
+                                    .child(div().size(px(6.0)).rounded_full().bg(accent))
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(rgb(0xe4e4e7))
+                                            .child(short_name.to_owned()),
+                                    ),
                             )
-                            .child(div().text_xs().text_color(rgb(0x71717a)).child(if is_selected {
-                                "↵ Copy"
-                            } else {
-                                "Venta"
-                            })),
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(rgb(0x71717a))
+                                    .child("VENTA"),
+                            ),
                     )
                     .child(
                         div()
                             .overflow_hidden()
-                            .text_lg()
+                            .text_xl()
                             .font_weight(FontWeight::BOLD)
                             .text_color(rgb(0xf4f4f5))
                             .child(amount.clone()),
                     )
                     .child(
                         div()
-                            .overflow_hidden()
-                            .text_xs()
-                            .text_color(rgb(0x71717a))
-                            .child(rate_note.clone()),
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .pt_1()
+                            .border_t_1()
+                            .border_color(rgb(p.subtle_border))
+                            .child(
+                                div()
+                                    .overflow_hidden()
+                                    .text_xs()
+                                    .text_color(rgb(0x71717a))
+                                    .child(rate_note.clone()),
+                            )
+                            .child(div().text_xs().text_color(accent).child(if is_selected {
+                                "↵"
+                            } else {
+                                ""
+                            })),
                     )
             });
 
@@ -766,7 +1262,7 @@ impl CutyLauncher {
                         div()
                             .text_xs()
                             .text_color(rgb(0x71717a))
-                            .child("dolarapi.com · Venta / Compra"),
+                            .child("dolarapi.com · ↑↓ Select · ↵ Copy"),
                     ),
             )
             .child(div().flex().flex_1().gap_2().children(card_elements))
@@ -791,11 +1287,11 @@ impl CutyLauncher {
             .h(px(CALC_CARD_HEIGHT))
             .w_full()
             .items_center()
-            .justify_between()
             .px_5()
+            .gap_4()
             .rounded_lg()
             .bg(if is_selected {
-                rgb(p.elevated)
+                rgb(p.active_row_bg)
             } else {
                 rgb(p.hover)
             })
@@ -816,49 +1312,69 @@ impl CutyLauncher {
                 div()
                     .flex()
                     .flex_col()
+                    .flex_1()
                     .min_w_0()
                     .overflow_hidden()
                     .gap_1()
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(0x71717a))
+                            .child("EXPRESSION"),
+                    )
                     .child(
                         div()
                             .text_xl()
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(rgb(0xe4e4e7))
                             .child(expression.to_owned()),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(rgb(0x71717a))
-                            .child("Expression"),
                     ),
             )
             .child(
                 div()
                     .flex_shrink_0()
-                    .text_xl()
-                    .text_color(rgb(0x52525b))
-                    .child("→"),
+                    .w(px(1.0))
+                    .h(px(48.0))
+                    .bg(rgb(p.subtle_border)),
             )
             .child(
                 div()
                     .flex()
                     .flex_col()
-                    .flex_shrink_0()
+                    .flex_1()
+                    .min_w_0()
                     .items_end()
                     .gap_1()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(0x71717a))
+                                    .child("RESULT"),
+                            )
+                            .child(
+                                div()
+                                    .px_1p5()
+                                    .py_0p5()
+                                    .rounded_sm()
+                                    .bg(rgb(p.elevated))
+                                    .text_xs()
+                                    .text_color(rgb(p.accent))
+                                    .child(if is_selected { "↵ Copy" } else { "Copy" }),
+                            ),
+                    )
                     .child(
                         div()
                             .text_2xl()
                             .font_weight(FontWeight::BOLD)
                             .text_color(rgb(p.accent))
                             .child(result.to_owned()),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(rgb(0x71717a))
-                            .child("Enter to copy"),
                     ),
             )
     }
@@ -875,20 +1391,32 @@ impl CutyLauncher {
                 .cursor_pointer()
                 .on_click(cx.listener(move |this, _, _, cx| this.set_theme(preset, cx)))
                 .flex()
+                .flex_col()
                 .flex_1()
-                .items_center()
                 .gap_2()
-                .px_3()
-                .py_2()
+                .p_2p5()
                 .rounded_lg()
-                .bg(rgb(swatch.surface))
+                .bg(rgb(swatch.outer_bg))
                 .border_1()
                 .border_color(if active {
                     rgb(swatch.accent)
                 } else {
                     rgb(swatch.subtle_border)
                 })
-                .child(div().size(px(12.0)).rounded_full().bg(rgb(swatch.accent)))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .px_2()
+                        .py_1()
+                        .rounded_md()
+                        .bg(rgb(swatch.surface))
+                        .border_1()
+                        .border_color(rgb(swatch.inner_border))
+                        .child(div().w(px(16.0)).h(px(4.0)).rounded_full().bg(rgb(swatch.accent)))
+                        .child(div().size(px(6.0)).rounded_full().bg(rgb(swatch.elevated))),
+                )
                 .child(
                     div()
                         .text_xs()
@@ -916,7 +1444,7 @@ impl CutyLauncher {
                 .py_2()
                 .rounded_lg()
                 .bg(if active {
-                    rgb(p.elevated)
+                    rgb(p.active_row_bg)
                 } else {
                     rgb(p.hover)
                 })
@@ -941,7 +1469,11 @@ impl CutyLauncher {
                     div()
                         .text_xs()
                         .text_color(rgb(0x71717a))
-                        .child(format!("{}px", preset.width() as i32)),
+                        .child(format!(
+                            "{}px · {} rows",
+                            preset.width() as i32,
+                            preset.visible_rows()
+                        )),
                 )
         });
 
@@ -1211,6 +1743,25 @@ fn render_row_icon(
             .into_any_element();
     }
 
+    if let ItemAction::CopyToClipboard(glyph) = &item.action
+        && item.id.starts_with("sym:")
+    {
+        return div()
+            .flex()
+            .flex_shrink_0()
+            .size(px(22.0))
+            .items_center()
+            .justify_center()
+            .rounded_md()
+            .bg(rgb(p.elevated))
+            .border_1()
+            .border_color(rgb(p.subtle_border))
+            .text_sm()
+            .text_color(rgb(0xf4f4f5))
+            .child(glyph.clone())
+            .into_any_element();
+    }
+
     let badge = match &item.action {
         ItemAction::CopyToClipboard(_) if item.id.starts_with("calc:") => "=".to_owned(),
         ItemAction::CopyToClipboard(_) if item.id.starts_with("fx:") => "$".to_owned(),
@@ -1218,6 +1769,7 @@ fn render_row_icon(
         ItemAction::ToggleBluetooth => "ᛒ".to_owned(),
         ItemAction::ToggleMute => "♪".to_owned(),
         ItemAction::OpenUrl(_) => "G".to_owned(),
+        ItemAction::OpenClipboard => "⧉".to_owned(),
         ItemAction::OpenSettings => "⚙".to_owned(),
         ItemAction::OpenConfig | ItemAction::ReloadApps | ItemAction::Quit => "⌘".to_owned(),
         ItemAction::Launch(_) => item
@@ -1247,7 +1799,7 @@ fn enter_action_label(entry: Option<&ResolvedEntry>) -> &'static str {
         return "Open";
     };
     match entry.item.action {
-        ItemAction::Launch(_) | ItemAction::OpenSettings => "Open",
+        ItemAction::Launch(_) | ItemAction::OpenSettings | ItemAction::OpenClipboard => "Open",
         ItemAction::CopyToClipboard(_) => "Copy",
         ItemAction::OpenUrl(_) => "Search",
         ItemAction::ToggleBluetooth | ItemAction::ToggleMute => "Toggle",
@@ -1274,6 +1826,8 @@ impl Render for CutyLauncher {
 
         let inner_content = if self.view_mode == ViewMode::Settings {
             self.render_settings_view(cx)
+        } else if self.view_mode == ViewMode::Clipboard {
+            self.render_clipboard_view(cx)
         } else {
             let visible_rows = self.visible_rows();
             let list_h = list_height(self.config.size);
@@ -1458,9 +2012,9 @@ impl Render for CutyLauncher {
             };
 
             let status_label = if total_matches == 0 {
-                "0 results".to_owned()
+                "0".to_owned()
             } else {
-                format!("{}/{} results", selected_index + 1, total_matches)
+                format!("{}/{}", selected_index + 1, total_matches)
             };
             let enter_label = enter_action_label(self.matches.get(selected_index));
 
@@ -1477,7 +2031,21 @@ impl Render for CutyLauncher {
                     .justify_between()
                     .text_xs()
                     .text_color(rgb(0x71717a))
-                    .child(status_label)
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(div().size(px(6.0)).rounded_full().bg(rgb(p.accent)))
+                            .child(
+                                div()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(0xa1a1aa))
+                                    .child("cuty"),
+                            )
+                            .child(div().text_color(rgb(0x52525b)).child("·"))
+                            .child(status_label),
+                    )
                     .child(
                         div()
                             .flex()
@@ -1488,9 +2056,7 @@ impl Render for CutyLauncher {
                             .child(keycap("↵", p))
                             .child(enter_label)
                             .child(keycap("Esc", p))
-                            .child("Hide")
-                            .child(keycap("Ctrl+Q", p))
-                            .child("Quit"),
+                            .child("Hide"),
                     ),
             };
 
@@ -1510,14 +2076,20 @@ impl Render for CutyLauncher {
                         .flex_shrink_0()
                         .h(px(HEADER_HEIGHT))
                         .items_center()
-                        .gap_2()
+                        .gap_2p5()
                         .px_3()
                         .rounded(px(10.0))
                         .bg(rgb(p.elevated))
                         .border_1()
                         .border_color(rgb(p.subtle_border))
                         .text_lg()
-                        .child(div().flex_shrink_0().text_color(rgb(p.accent)).child("›"))
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(rgb(p.accent))
+                                .child("›"),
+                        )
                         .child(query_display),
                 )
                 .child(results_list)

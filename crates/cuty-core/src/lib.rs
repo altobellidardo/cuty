@@ -1,4 +1,5 @@
 pub mod calc;
+pub mod clipboard;
 pub mod currency;
 pub mod input;
 pub mod symbols;
@@ -16,6 +17,7 @@ pub enum ItemAction {
     CopyToClipboard(String),
     ToggleBluetooth,
     ToggleMute,
+    OpenClipboard,
     OpenSettings,
     OpenConfig,
     ReloadApps,
@@ -246,8 +248,14 @@ pub struct MatchResult<'a> {
 }
 
 /// Built-in Cuty commands searchable directly alongside applications.
-fn builtin_commands() -> [LauncherItem; 6] {
+fn builtin_commands() -> [LauncherItem; 7] {
     [
+        LauncherItem {
+            id: "cmd:clipboard".into(),
+            title: "Clipboard History".into(),
+            subtitle: "Search recent copied items".into(),
+            action: ItemAction::OpenClipboard,
+        },
         LauncherItem {
             id: "cmd:settings".into(),
             title: "Cuty Settings".into(),
