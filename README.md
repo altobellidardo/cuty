@@ -4,6 +4,8 @@ A Windows-first, ultra-low-resource desktop launcher built 100% in Rust with [`g
 
 Cuty stays resident in the Windows system tray at **~2 MB RAM idle (~5 MB active)** and **0% idle CPU**, opening instantaneously with a global hotkey (`Alt+Space`).
 
+![Cuty live demo](assets/cuty-demo.gif)
+
 ## Quick Start
 
 ### Prerequisites
