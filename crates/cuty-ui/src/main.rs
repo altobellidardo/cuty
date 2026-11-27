@@ -7,12 +7,13 @@ use std::time::Duration;
 
 use cuty_core::{
     Config, ItemAction, LauncherItem, ResolvedEntry, SizePreset, ThemePreset, UsageStats,
-    clipboard::ClipboardHistory, currency::DollarRates, input::TextInput, resolve_query,
+    clipboard::ClipboardHistory, color::RgbColor, currency::DollarRates, input::TextInput,
+    resolve_query,
 };
 use cuty_platform::{
     BackgroundEvent, cleanup_tray, config_path, configure_launcher_window, copy_to_clipboard,
     discover_apps, hide_window, icons::load_or_extract_icons, launch_target,
-    load_clipboard_history, load_or_create_config, load_usage_stats,
+    load_clipboard_history, load_or_create_config, load_usage_stats, pick_screen_color_blocking,
     rates::{load_cached_rates, refresh_rates_if_stale},
     read_from_clipboard, resize_and_center_window, save_clipboard_history, save_config,
     save_usage_stats, show_window, start_background_controller, sync_launch_at_login,
@@ -128,11 +129,13 @@ enum ViewMode {
     Launcher,
     Clipboard,
     SystemMonitor,
+    ColorResult,
     Settings,
 }
 
 struct CutyLauncher {
     hwnd: Option<isize>,
+    window_handle: AnyWindowHandle,
     focus_handle: FocusHandle,
     _activation_sub: Subscription,
     is_visible: bool,
@@ -145,6 +148,7 @@ struct CutyLauncher {
     clipboard: ClipboardHistory,
     sysmon: SystemSnapshot,
     prev_cpu: Option<CpuSample>,
+    picked_color: Option<RgbColor>,
     usage: UsageStats,
     /// Cached resolved results: recomputed only when `input`, `items`, or `rates` change.
     matches: Vec<ResolvedEntry>,
@@ -325,6 +329,7 @@ impl CutyLauncher {
 
         let mut launcher = Self {
             hwnd,
+            window_handle: window.window_handle(),
             focus_handle,
             _activation_sub: activation_sub,
             is_visible: true,
@@ -337,6 +342,7 @@ impl CutyLauncher {
             clipboard,
             sysmon: SystemSnapshot::default(),
             prev_cpu: None,
+            picked_color: None,
             usage,
             matches: Vec::new(),
             selected_index: 0,
@@ -450,6 +456,36 @@ impl CutyLauncher {
         self.scroll_offset = 0;
     }
 
+    fn start_color_pick(&mut self, cx: &mut Context<Self>) {
+        self.hide(cx);
+        let window_handle = self.window_handle;
+        cx.spawn(async move |this, cx| {
+            let picked = cx
+                .background_executor()
+                .spawn(async move { pick_screen_color_blocking() })
+                .await;
+
+            if let Some((r, g, b)) = picked {
+                let _ = window_handle.update(cx, |_, window, cx| {
+                    let _ = this.update(cx, |launcher, cx| {
+                        launcher.picked_color = Some(RgbColor { r, g, b });
+                        launcher.is_visible = true;
+                        launcher.view_mode = ViewMode::ColorResult;
+                        launcher.selected_index = 0;
+                        launcher.error_message = None;
+                        if let Some(hwnd) = launcher.hwnd {
+                            show_window(hwnd);
+                        }
+                        window.activate_window();
+                        window.focus(&launcher.focus_handle);
+                        cx.notify();
+                    });
+                });
+            }
+        })
+        .detach();
+    }
+
     fn execute_index(&mut self, index: usize, cx: &mut Context<Self>) {
         let Some(entry) = self.matches.get(index).cloned() else {
             return;
@@ -495,6 +531,9 @@ impl CutyLauncher {
             ItemAction::ToggleMute => {
                 toggle_mute();
                 self.hide(cx);
+            }
+            ItemAction::PickScreenColor => {
+                self.start_color_pick(cx);
             }
             ItemAction::OpenSystemMonitor => {
                 self.view_mode = ViewMode::SystemMonitor;
@@ -563,6 +602,38 @@ impl CutyLauncher {
                 self.recompute_matches();
                 cx.notify();
             }
+            return;
+        }
+
+        if self.view_mode == ViewMode::ColorResult {
+            match key {
+                "escape" => {
+                    self.view_mode = ViewMode::Launcher;
+                    self.input.clear();
+                    self.recompute_matches();
+                }
+                "up" => self.selected_index = self.selected_index.saturating_sub(1),
+                "down" => {
+                    if self.selected_index < 2 {
+                        self.selected_index += 1;
+                    }
+                }
+                "enter" | "return" => {
+                    if let Some(color) = self.picked_color {
+                        let val = match self.selected_index {
+                            0 => color.to_hex(),
+                            1 => color.to_rgb_string(),
+                            _ => color.to_hsl_string(),
+                        };
+                        if copy_to_clipboard(&val).is_ok() {
+                            self.hide(cx);
+                            return;
+                        }
+                    }
+                }
+                _ => {}
+            }
+            cx.notify();
             return;
         }
 
@@ -820,6 +891,226 @@ impl CutyLauncher {
         }
 
         cx.notify();
+    }
+
+    fn render_color_result_view(&self, cx: &mut Context<Self>) -> Div {
+        let p = self.palette();
+        let body_h = list_height(self.config.size);
+        let color = self.picked_color.unwrap_or(RgbColor {
+            r: 56,
+            g: 189,
+            b: 248,
+        });
+        let formats = [
+            ("HEX", color.to_hex()),
+            ("RGB", color.to_rgb_string()),
+            ("HSL", color.to_hsl_string()),
+        ];
+        let selected_idx = self.selected_index.min(2);
+
+        let format_rows: Vec<_> = formats
+            .into_iter()
+            .enumerate()
+            .map(|(idx, (label, val))| {
+                let is_selected = idx == selected_idx;
+                let copy_val = val.clone();
+                div()
+                    .id(("color-fmt", idx))
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if copy_to_clipboard(&copy_val).is_ok() {
+                            this.hide(cx);
+                        }
+                    }))
+                    .flex()
+                    .flex_shrink_0()
+                    .h(px(40.0))
+                    .items_center()
+                    .justify_between()
+                    .px_3()
+                    .rounded_lg()
+                    .border_1()
+                    .border_color(if is_selected {
+                        rgb(p.active_row_border)
+                    } else {
+                        rgb(p.subtle_border)
+                    })
+                    .bg(if is_selected {
+                        rgb(p.active_row_bg)
+                    } else {
+                        rgb(p.hover)
+                    })
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_3()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(0x71717a))
+                                    .child(label),
+                            )
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(0xf4f4f5))
+                                    .child(val),
+                            ),
+                    )
+                    .child(div().text_xs().text_color(rgb(p.accent)).child(if is_selected {
+                        "↵ Copy"
+                    } else {
+                        "Copy"
+                    }))
+            })
+            .collect();
+
+        div()
+            .flex()
+            .flex_col()
+            .size_full()
+            .bg(rgb(p.surface))
+            .border_1()
+            .border_color(rgb(p.inner_border))
+            .rounded(px(INNER_RADIUS))
+            .p(px(OUTER_PADDING))
+            .gap(px(SECTION_GAP))
+            .child(
+                div()
+                    .flex()
+                    .flex_shrink_0()
+                    .h(px(HEADER_HEIGHT))
+                    .items_center()
+                    .justify_between()
+                    .px_3()
+                    .rounded(px(10.0))
+                    .bg(rgb(p.elevated))
+                    .border_1()
+                    .border_color(rgb(p.subtle_border))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .id("color-back-btn")
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.view_mode = ViewMode::Launcher;
+                                        this.input.clear();
+                                        this.recompute_matches();
+                                        cx.notify();
+                                    }))
+                                    .px_2()
+                                    .py_0p5()
+                                    .rounded_md()
+                                    .bg(rgb(p.hover))
+                                    .text_xs()
+                                    .text_color(rgb(p.accent))
+                                    .child("← Back"),
+                            )
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(0xf4f4f5))
+                                    .child("Color Picker"),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id("color-pick-again")
+                            .cursor_pointer()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.start_color_pick(cx);
+                            }))
+                            .px_2()
+                            .py_0p5()
+                            .rounded_md()
+                            .bg(rgb(p.active_row_bg))
+                            .border_1()
+                            .border_color(rgb(p.active_row_border))
+                            .text_xs()
+                            .text_color(rgb(p.accent))
+                            .child("Pick another"),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .h(px(body_h))
+                    .flex_shrink_0()
+                    .overflow_hidden()
+                    .gap_3()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_4()
+                            .p_3()
+                            .rounded_lg()
+                            .bg(rgb(p.hover))
+                            .border_1()
+                            .border_color(rgb(p.subtle_border))
+                            .child(
+                                div()
+                                    .size(px(48.0))
+                                    .rounded_lg()
+                                    .bg(rgb(color.as_u32()))
+                                    .border_1()
+                                    .border_color(rgb(p.inner_border)),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_0p5()
+                                    .child(
+                                        div()
+                                            .text_xl()
+                                            .font_weight(FontWeight::BOLD)
+                                            .text_color(rgb(0xf4f4f5))
+                                            .child(color.to_hex()),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(rgb(0x71717a))
+                                            .child("Click any format or press Enter to copy"),
+                                    ),
+                            ),
+                    )
+                    .child(div().flex().flex_col().gap_1p5().children(format_rows)),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_shrink_0()
+                    .h(px(FOOTER_HEIGHT))
+                    .items_center()
+                    .justify_between()
+                    .pt_2()
+                    .border_t_1()
+                    .border_color(rgb(p.elevated))
+                    .text_xs()
+                    .text_color(rgb(0x71717a))
+                    .child("Picked from screen pixel")
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(keycap("↵", p))
+                            .child("Copy")
+                            .child(keycap("Esc", p))
+                            .child("Back"),
+                    ),
+            )
     }
 
     fn render_sysmon_view(&self, cx: &mut Context<Self>) -> Div {
@@ -2103,6 +2394,7 @@ fn render_row_icon(
         ItemAction::ToggleBluetooth => "ᛒ".to_owned(),
         ItemAction::ToggleMute => "♪".to_owned(),
         ItemAction::OpenUrl(_) => "G".to_owned(),
+        ItemAction::PickScreenColor => "◉".to_owned(),
         ItemAction::OpenSystemMonitor => "⚡".to_owned(),
         ItemAction::OpenClipboard => "⧉".to_owned(),
         ItemAction::OpenSettings => "⚙".to_owned(),
@@ -2138,6 +2430,7 @@ fn enter_action_label(entry: Option<&ResolvedEntry>) -> &'static str {
         | ItemAction::OpenSettings
         | ItemAction::OpenClipboard
         | ItemAction::OpenSystemMonitor => "Open",
+        ItemAction::PickScreenColor => "Pick",
         ItemAction::CopyToClipboard(_) => "Copy",
         ItemAction::OpenUrl(_) => "Search",
         ItemAction::ToggleBluetooth | ItemAction::ToggleMute => "Toggle",
@@ -2168,6 +2461,8 @@ impl Render for CutyLauncher {
             self.render_clipboard_view(cx)
         } else if self.view_mode == ViewMode::SystemMonitor {
             self.render_sysmon_view(cx)
+        } else if self.view_mode == ViewMode::ColorResult {
+            self.render_color_result_view(cx)
         } else {
             let visible_rows = self.visible_rows();
             let list_h = list_height(self.config.size);

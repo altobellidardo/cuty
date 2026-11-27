@@ -1,5 +1,6 @@
 pub mod calc;
 pub mod clipboard;
+pub mod color;
 pub mod currency;
 pub mod input;
 pub mod symbols;
@@ -17,6 +18,7 @@ pub enum ItemAction {
     CopyToClipboard(String),
     ToggleBluetooth,
     ToggleMute,
+    PickScreenColor,
     OpenSystemMonitor,
     OpenClipboard,
     OpenSettings,
@@ -249,13 +251,19 @@ pub struct MatchResult<'a> {
 }
 
 /// Built-in Cuty commands searchable directly alongside applications.
-fn builtin_commands() -> [LauncherItem; 8] {
+fn builtin_commands() -> [LauncherItem; 9] {
     [
         LauncherItem {
             id: "cmd:clipboard".into(),
             title: "Clipboard History".into(),
             subtitle: "Search recent copied items".into(),
             action: ItemAction::OpenClipboard,
+        },
+        LauncherItem {
+            id: "cmd:colorpicker".into(),
+            title: "Color Picker".into(),
+            subtitle: "Pick screen pixel · HEX / RGB / HSL".into(),
+            action: ItemAction::PickScreenColor,
         },
         LauncherItem {
             id: "cmd:sysmon".into(),
@@ -351,8 +359,16 @@ pub fn resolve_query(
         });
     }
 
-    // 2. Argentina USD/ARS live converter (Oficial, Blue, Cripto).
+    // 3. Argentina USD/ARS live converter (Oficial, Blue, Cripto).
     for item in currency::resolve_currency(trimmed, rates) {
+        entries.push(ResolvedEntry {
+            item,
+            matched_indices: Vec::new(),
+        });
+    }
+
+    // 4. Direct HEX / RGB color converter (e.g. `#38bdf8`, `rgb(56, 189, 248)`).
+    for item in color::resolve_color_query(trimmed) {
         entries.push(ResolvedEntry {
             item,
             matched_indices: Vec::new(),

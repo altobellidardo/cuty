@@ -958,6 +958,77 @@ pub fn start_background_controller(
     }
 }
 
+/// Waits for the user to left-click anywhere on screen (or press `Esc` to cancel) and returns
+/// the RGB color of the clicked pixel via Win32 `GetCursorPos` + `GetDC(0)` + `GetPixel`.
+pub fn pick_screen_color_blocking() -> Option<(u8, u8, u8)> {
+    #[cfg(target_os = "windows")]
+    {
+        use std::time::Duration;
+
+        const VK_LBUTTON: i32 = 0x01;
+        const VK_ESCAPE: i32 = 0x1B;
+
+        #[repr(C)]
+        struct Point {
+            x: i32,
+            y: i32,
+        }
+
+        #[link(name = "user32")]
+        unsafe extern "system" {
+            fn GetAsyncKeyState(v_key: i32) -> i16;
+            fn GetCursorPos(lp_point: *mut Point) -> i32;
+            fn GetDC(hwnd: isize) -> isize;
+            fn ReleaseDC(hwnd: isize, hdc: isize) -> i32;
+        }
+
+        #[link(name = "gdi32")]
+        unsafe extern "system" {
+            fn GetPixel(hdc: isize, x: i32, y: i32) -> u32;
+        }
+
+        // Wait briefly so the launching click/Enter doesn't immediately trigger a pick.
+        std::thread::sleep(Duration::from_millis(180));
+
+        // SAFETY: Standard Win32 screen DC pixel sampling with strict ReleaseDC cleanup.
+        unsafe {
+            // Ensure mouse button is released before waiting for the pick click.
+            while (GetAsyncKeyState(VK_LBUTTON) as u16 & 0x8000) != 0 {
+                std::thread::sleep(Duration::from_millis(16));
+            }
+
+            loop {
+                if (GetAsyncKeyState(VK_ESCAPE) as u16 & 0x8000) != 0 {
+                    return None;
+                }
+                if (GetAsyncKeyState(VK_LBUTTON) as u16 & 0x8000) != 0 {
+                    let mut pt = Point { x: 0, y: 0 };
+                    if GetCursorPos(&raw mut pt) != 0 {
+                        let hdc = GetDC(0);
+                        if hdc != 0 {
+                            let colorref = GetPixel(hdc, pt.x, pt.y);
+                            let _ = ReleaseDC(0, hdc);
+                            if colorref != 0xFFFF_FFFF {
+                                let r = (colorref & 0xFF) as u8;
+                                let g = ((colorref >> 8) & 0xFF) as u8;
+                                let b = ((colorref >> 16) & 0xFF) as u8;
+                                return Some((r, g, b));
+                            }
+                        }
+                    }
+                    return None;
+                }
+                std::thread::sleep(Duration::from_millis(16));
+            }
+        }
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        None
+    }
+}
+
 /// Toggles system master audio mute/unmute via native Win32 `VK_VOLUME_MUTE`.
 pub fn toggle_mute() {
     #[cfg(target_os = "windows")]
