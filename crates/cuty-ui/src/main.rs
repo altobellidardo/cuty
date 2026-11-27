@@ -19,7 +19,7 @@ use cuty_platform::{
     read_from_clipboard, resize_and_center_window, save_clipboard_history, save_config,
     save_usage_stats, show_window, start_background_controller, sync_launch_at_login,
     sysmon::{CpuSample, SystemSnapshot, kill_process, sample_system},
-    toggle_bluetooth_async, toggle_mute, trim_process_memory,
+    toggle_bluetooth_async, toggle_mute, trim_process_memory, update_global_hotkey,
 };
 use gpui::prelude::FluentBuilder;
 use gpui::*;
@@ -395,6 +395,23 @@ impl CutyLauncher {
             resize_and_center_window(hwnd, w, h);
         }
         window.refresh();
+        cx.notify();
+    }
+
+    fn set_hotkey(&mut self, hotkey: &str, cx: &mut Context<Self>) {
+        if self.config.hotkey.eq_ignore_ascii_case(hotkey) {
+            return;
+        }
+        match update_global_hotkey(hotkey, &self.config.hotkey) {
+            Ok(()) => {
+                self.config.hotkey = hotkey.to_owned();
+                save_config(&self.config);
+                self.error_message = None;
+            }
+            Err(err) => {
+                self.error_message = Some(err);
+            }
+        }
         cx.notify();
     }
 
@@ -2505,6 +2522,47 @@ impl CutyLauncher {
                 )
         });
 
+        let hotkey_options = ["Alt+Space", "Ctrl+Space", "Ctrl+Alt+Space"];
+        let hotkey_buttons = hotkey_options.into_iter().enumerate().map(|(idx, combo)| {
+            let active = self.config.hotkey.eq_ignore_ascii_case(combo);
+            div()
+                .id(("hotkey-btn", idx))
+                .cursor_pointer()
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.set_hotkey(combo, cx);
+                }))
+                .flex()
+                .flex_1()
+                .items_center()
+                .justify_center()
+                .px_2p5()
+                .py_1p5()
+                .rounded_lg()
+                .bg(if active {
+                    rgb(p.active_row_bg)
+                } else {
+                    rgb(p.hover)
+                })
+                .border_1()
+                .border_color(if active {
+                    rgb(p.accent)
+                } else {
+                    rgb(p.subtle_border)
+                })
+                .text_xs()
+                .font_weight(if active {
+                    FontWeight::SEMIBOLD
+                } else {
+                    FontWeight::NORMAL
+                })
+                .text_color(if active {
+                    rgb(0xf4f4f5)
+                } else {
+                    rgb(0xa1a1aa)
+                })
+                .child(combo)
+        });
+
         let startup_on = self.config.launch_at_login;
 
         div()
@@ -2582,14 +2640,13 @@ impl CutyLauncher {
                     .h(px(body_h))
                     .flex_shrink_0()
                     .overflow_hidden()
-                    .gap_4()
+                    .gap_2()
                     .px_1()
-                    .py_1()
                     .child(
                         div()
                             .flex()
                             .flex_col()
-                            .gap_1p5()
+                            .gap_1()
                             .child(
                                 div()
                                     .text_xs()
@@ -2603,7 +2660,7 @@ impl CutyLauncher {
                         div()
                             .flex()
                             .flex_col()
-                            .gap_1p5()
+                            .gap_1()
                             .child(
                                 div()
                                     .text_xs()
@@ -2612,6 +2669,20 @@ impl CutyLauncher {
                                     .child("WINDOW SIZE"),
                             )
                             .child(div().flex().gap_2().children(size_buttons)),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(0xa1a1aa))
+                                    .child("GLOBAL HOTKEY"),
+                            )
+                            .child(div().flex().gap_2().children(hotkey_buttons)),
                     )
                     .child(
                         div()
@@ -2624,32 +2695,21 @@ impl CutyLauncher {
                             .items_center()
                             .justify_between()
                             .px_3()
-                            .py_2()
+                            .py_1p5()
                             .rounded_lg()
                             .bg(rgb(p.hover))
                             .border_1()
                             .border_color(rgb(p.subtle_border))
                             .child(
                                 div()
-                                    .flex()
-                                    .flex_col()
-                                    .child(
-                                        div()
-                                            .text_sm()
-                                            .text_color(rgb(0xf4f4f5))
-                                            .child("Launch at Windows startup"),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(rgb(0x71717a))
-                                            .child(format!("Hotkey: {} (edit in config.toml)", self.config.hotkey)),
-                                    ),
+                                    .text_sm()
+                                    .text_color(rgb(0xf4f4f5))
+                                    .child("Launch at Windows startup"),
                             )
                             .child(
                                 div()
                                     .px_2p5()
-                                    .py_1()
+                                    .py_0p5()
                                     .rounded_md()
                                     .bg(if startup_on {
                                         rgb(p.accent)
@@ -2678,8 +2738,16 @@ impl CutyLauncher {
                     .border_t_1()
                     .border_color(rgb(p.elevated))
                     .text_xs()
-                    .text_color(rgb(0x71717a))
-                    .child("Changes are saved automatically to config.toml")
+                    .text_color(if self.error_message.is_some() {
+                        rgb(0xf87171)
+                    } else {
+                        rgb(0x71717a)
+                    })
+                    .child(
+                        self.error_message
+                            .clone()
+                            .unwrap_or_else(|| "Changes are saved automatically to config.toml".to_owned()),
+                    )
                     .child(
                         div()
                             .flex()

@@ -631,6 +631,7 @@ mod win_tray {
     const TRAY_ICON_ID: u32 = 1;
     const WM_APP: u32 = 0x8000;
     const WM_TRAYICON: u32 = WM_APP + 1;
+    const WM_UPDATE_HOTKEY: u32 = WM_APP + 2;
     const WM_HOTKEY: u32 = 0x0312;
     const WM_CLIPBOARDUPDATE: u32 = 0x031D;
     const WM_COMMAND: u32 = 0x0111;
@@ -642,6 +643,7 @@ mod win_tray {
     const NIF_ICON: u32 = 0x0000_0002;
     const NIF_TIP: u32 = 0x0000_0004;
     const NIM_ADD: u32 = 0x0000_0000;
+    const NIM_MODIFY: u32 = 0x0000_0001;
     const NIM_DELETE: u32 = 0x0000_0002;
 
     const MF_STRING: u32 = 0x0000_0000;
@@ -663,6 +665,38 @@ mod win_tray {
             // SAFETY: Removes our own tray icon cleanly on process exit.
             unsafe {
                 remove_tray_icon(hwnd);
+            }
+        }
+    }
+
+    pub fn update_hotkey(hotkey_spec: &str, prev_spec: &str) -> Result<(), String> {
+        let hwnd = TRAY_HWND.load(Ordering::Acquire);
+        if hwnd == 0 {
+            return Err("Background hotkey listener is not active".to_owned());
+        }
+        let (mods, vk) = parse_hotkey(hotkey_spec);
+        // SAFETY: Sends a private WM_APP message to our own hidden message window thread.
+        unsafe {
+            let ok = SendMessageW(hwnd, WM_UPDATE_HOTKEY, mods as usize, vk as isize) != 0;
+            if ok {
+                let mut nid = std::mem::zeroed::<NotifyIconDataW>();
+                nid.cb_size = std::mem::size_of::<NotifyIconDataW>() as u32;
+                nid.hwnd = hwnd;
+                nid.u_id = TRAY_ICON_ID;
+                nid.u_flags = NIF_TIP;
+                let tip = format!("Cuty ({hotkey_spec})");
+                for (dst, src) in nid.sz_tip.iter_mut().zip(tip.encode_utf16()) {
+                    *dst = src;
+                }
+                let _ = Shell_NotifyIconW(NIM_MODIFY, &raw mut nid);
+                Ok(())
+            } else {
+                // Restore previous hotkey so the user is never stranded.
+                let (prev_mods, prev_vk) = parse_hotkey(prev_spec);
+                let _ = SendMessageW(hwnd, WM_UPDATE_HOTKEY, prev_mods as usize, prev_vk as isize);
+                Err(format!(
+                    "{hotkey_spec} is already registered by another app"
+                ))
             }
         }
     }
@@ -753,6 +787,7 @@ mod win_tray {
         fn GetCursorPos(lp_point: *mut Point) -> i32;
         fn SetForegroundWindow(hwnd: isize) -> i32;
         fn PostMessageW(hwnd: isize, msg: u32, w_param: usize, l_param: isize) -> i32;
+        fn SendMessageW(hwnd: isize, msg: u32, w_param: usize, l_param: isize) -> isize;
         fn AddClipboardFormatListener(hwnd: isize) -> i32;
         fn RemoveClipboardFormatListener(hwnd: isize) -> i32;
     }
@@ -823,6 +858,14 @@ mod win_tray {
                         let _ = tx.send(BackgroundEvent::ToggleLauncher);
                     }
                     0
+                }
+                WM_UPDATE_HOTKEY => {
+                    let _ = UnregisterHotKey(hwnd, HOTKEY_ID);
+                    if RegisterHotKey(hwnd, HOTKEY_ID, w_param as u32, l_param as u32) != 0 {
+                        1
+                    } else {
+                        0
+                    }
                 }
                 WM_CLIPBOARDUPDATE => {
                     if let Some(tx) = EVENT_TX.get() {
@@ -994,6 +1037,20 @@ pub fn start_background_controller(
     {
         let _ = hotkey_spec;
         Err("Background tray & hotkey are only supported on Windows".to_owned())
+    }
+}
+
+/// Re-registers the global Windows hotkey live without restarting Cuty.
+pub fn update_global_hotkey(hotkey_spec: &str, prev_spec: &str) -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    {
+        win_tray::update_hotkey(hotkey_spec, prev_spec)
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (hotkey_spec, prev_spec);
+        Ok(())
     }
 }
 
