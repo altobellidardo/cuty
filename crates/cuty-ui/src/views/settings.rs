@@ -1,0 +1,346 @@
+use cuty_core::{SizePreset, ThemePreset};
+use cuty_platform::{config_path, launch_target};
+use gpui::*;
+
+use crate::components::keycap;
+use crate::theme::*;
+use crate::{CutyLauncher, ViewMode};
+
+impl CutyLauncher {
+    pub(crate) fn render_settings_view(&self, cx: &mut Context<Self>) -> Div {
+        let p = self.palette();
+        let body_h = list_height(self.config.size);
+
+        let theme_cards = ThemePreset::ALL.into_iter().enumerate().map(|(idx, preset)| {
+            let swatch = ThemePalette::from_preset(preset);
+            let active = self.config.theme == preset;
+            div()
+                .id(("theme-btn", idx))
+                .cursor_pointer()
+                .on_click(cx.listener(move |this, _, _, cx| this.set_theme(preset, cx)))
+                .flex()
+                .flex_col()
+                .flex_1()
+                .gap_1()
+                .p_1p5()
+                .rounded_lg()
+                .bg(rgb(swatch.outer_bg))
+                .border_1()
+                .border_color(if active {
+                    rgb(swatch.accent)
+                } else {
+                    rgb(swatch.subtle_border)
+                })
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .px_1p5()
+                        .py_0p5()
+                        .rounded_md()
+                        .bg(rgb(swatch.surface))
+                        .border_1()
+                        .border_color(rgb(swatch.inner_border))
+                        .child(div().w(px(16.0)).h(px(4.0)).rounded_full().bg(rgb(swatch.accent)))
+                        .child(div().size(px(6.0)).rounded_full().bg(rgb(swatch.elevated))),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .font_weight(if active {
+                            FontWeight::SEMIBOLD
+                        } else {
+                            FontWeight::NORMAL
+                        })
+                        .text_color(rgb(0xf4f4f5))
+                        .child(preset.label()),
+                )
+        });
+
+        let size_buttons = SizePreset::ALL.into_iter().enumerate().map(|(idx, preset)| {
+            let active = self.config.size == preset;
+            div()
+                .id(("size-btn", idx))
+                .cursor_pointer()
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.set_size(preset, window, cx)
+                }))
+                .flex()
+                .flex_1()
+                .items_center()
+                .justify_between()
+                .px_2p5()
+                .py_1p5()
+                .rounded_lg()
+                .bg(if active {
+                    rgb(p.active_row_bg)
+                } else {
+                    rgb(p.hover)
+                })
+                .border_1()
+                .border_color(if active {
+                    rgb(p.accent)
+                } else {
+                    rgb(p.subtle_border)
+                })
+                .child(
+                    div()
+                        .text_xs()
+                        .font_weight(if active {
+                            FontWeight::SEMIBOLD
+                        } else {
+                            FontWeight::NORMAL
+                        })
+                        .text_color(rgb(0xf4f4f5))
+                        .child(preset.label()),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(rgb(0x71717a))
+                        .child(format!(
+                            "{}px · {} rows",
+                            preset.width() as i32,
+                            preset.visible_rows()
+                        )),
+                )
+        });
+
+        let hotkey_options = ["Alt+Space", "Ctrl+Space", "Ctrl+Alt+Space"];
+        let hotkey_buttons = hotkey_options.into_iter().enumerate().map(|(idx, combo)| {
+            let active = self.config.hotkey.eq_ignore_ascii_case(combo);
+            div()
+                .id(("hotkey-btn", idx))
+                .cursor_pointer()
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.set_hotkey(combo, cx);
+                }))
+                .flex()
+                .flex_1()
+                .items_center()
+                .justify_center()
+                .px_2p5()
+                .py_1()
+                .rounded_lg()
+                .bg(if active {
+                    rgb(p.active_row_bg)
+                } else {
+                    rgb(p.hover)
+                })
+                .border_1()
+                .border_color(if active {
+                    rgb(p.accent)
+                } else {
+                    rgb(p.subtle_border)
+                })
+                .text_xs()
+                .font_weight(if active {
+                    FontWeight::SEMIBOLD
+                } else {
+                    FontWeight::NORMAL
+                })
+                .text_color(if active {
+                    rgb(0xf4f4f5)
+                } else {
+                    rgb(0xa1a1aa)
+                })
+                .child(combo)
+        });
+
+        let startup_on = self.config.launch_at_login;
+
+        div()
+            .flex()
+            .flex_col()
+            .size_full()
+            .bg(rgb(p.surface))
+            .border_1()
+            .border_color(rgb(p.inner_border))
+            .rounded(px(INNER_RADIUS))
+            .p(px(OUTER_PADDING))
+            .gap(px(SECTION_GAP))
+            .child(
+                div()
+                    .flex()
+                    .flex_shrink_0()
+                    .h(px(HEADER_HEIGHT))
+                    .items_center()
+                    .justify_between()
+                    .px_3()
+                    .rounded(px(10.0))
+                    .bg(rgb(p.elevated))
+                    .border_1()
+                    .border_color(rgb(p.subtle_border))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .id("settings-back-btn")
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.view_mode = ViewMode::Launcher;
+                                        this.input.clear();
+                                        this.recompute_matches();
+                                        cx.notify();
+                                    }))
+                                    .px_2()
+                                    .py_0p5()
+                                    .rounded_md()
+                                    .bg(rgb(p.hover))
+                                    .text_xs()
+                                    .text_color(rgb(p.accent))
+                                    .child("← Back"),
+                            )
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(0xf4f4f5))
+                                    .child("Cuty Settings"),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id("open-toml-btn")
+                            .cursor_pointer()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                if let Some(path) = config_path() {
+                                    let _ = launch_target(&path.to_string_lossy());
+                                    this.hide(cx);
+                                }
+                            }))
+                            .text_xs()
+                            .text_color(rgb(0xa1a1aa))
+                            .child("Edit config.toml ↗"),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .h(px(body_h))
+                    .flex_shrink_0()
+                    .overflow_hidden()
+                    .gap_1p5()
+                    .px_1()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(0xa1a1aa))
+                                    .child("THEME"),
+                            )
+                            .child(div().flex().gap_2().children(theme_cards)),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(0xa1a1aa))
+                                    .child("WINDOW SIZE"),
+                            )
+                            .child(div().flex().gap_2().children(size_buttons)),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(0xa1a1aa))
+                                    .child("GLOBAL HOTKEY"),
+                            )
+                            .child(div().flex().gap_2().children(hotkey_buttons)),
+                    )
+                    .child(
+                        div()
+                            .id("startup-toggle")
+                            .cursor_pointer()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.toggle_launch_at_login(cx);
+                            }))
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .px_3()
+                            .py_1()
+                            .rounded_lg()
+                            .bg(rgb(p.hover))
+                            .border_1()
+                            .border_color(rgb(p.subtle_border))
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(rgb(0xf4f4f5))
+                                    .child("Launch at Windows startup"),
+                            )
+                            .child(
+                                div()
+                                    .px_2p5()
+                                    .py_0p5()
+                                    .rounded_md()
+                                    .bg(if startup_on {
+                                        rgb(p.accent)
+                                    } else {
+                                        rgb(p.elevated)
+                                    })
+                                    .text_xs()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(if startup_on {
+                                        rgb(0x09090b)
+                                    } else {
+                                        rgb(0xa1a1aa)
+                                    })
+                                    .child(if startup_on { "ON" } else { "OFF" }),
+                            ),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_shrink_0()
+                    .h(px(FOOTER_HEIGHT))
+                    .items_center()
+                    .justify_between()
+                    .pt_2()
+                    .border_t_1()
+                    .border_color(rgb(p.elevated))
+                    .text_xs()
+                    .text_color(if self.error_message.is_some() {
+                        rgb(0xf87171)
+                    } else {
+                        rgb(0x71717a)
+                    })
+                    .child(
+                        self.error_message
+                            .clone()
+                            .unwrap_or_else(|| "Changes are saved automatically to config.toml".to_owned()),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(keycap("Esc", p))
+                            .child("Back"),
+                    ),
+            )
+    }
+}

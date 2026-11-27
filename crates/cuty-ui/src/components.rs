@@ -1,0 +1,171 @@
+use std::path::PathBuf;
+
+use cuty_core::{ItemAction, LauncherItem, ResolvedEntry};
+use gpui::*;
+
+use crate::theme::ThemePalette;
+
+pub fn render_highlighted_title(title: &str, matched_indices: &[usize], accent: u32) -> Div {
+    let mut container = div().flex().min_w_0().overflow_hidden().items_center().text_sm();
+
+    if matched_indices.is_empty() {
+        return container.text_color(rgb(0xf4f4f5)).child(title.to_owned());
+    }
+
+    let mut current_run = String::new();
+    let mut current_is_match = false;
+    let mut match_pos = 0;
+
+    for (idx, ch) in title.chars().enumerate() {
+        let is_match = matched_indices.get(match_pos).copied() == Some(idx);
+        if is_match {
+            match_pos += 1;
+        }
+
+        if idx > 0 && is_match != current_is_match {
+            let segment = std::mem::take(&mut current_run);
+            container = container.child(style_title_segment(segment, current_is_match, accent));
+        }
+
+        current_is_match = is_match;
+        current_run.push(ch);
+    }
+
+    if !current_run.is_empty() {
+        container = container.child(style_title_segment(current_run, current_is_match, accent));
+    }
+
+    container
+}
+
+fn style_title_segment(text: String, is_match: bool, accent: u32) -> Div {
+    if is_match {
+        div()
+            .text_color(rgb(accent))
+            .font_weight(FontWeight::SEMIBOLD)
+            .child(text)
+    } else {
+        div().text_color(rgb(0xf4f4f5)).child(text)
+    }
+}
+
+pub fn caret(visible: bool, accent: u32) -> Div {
+    // Zero-width wrapper so moving the caret between letters never shifts surrounding text.
+    div()
+        .relative()
+        .w(px(0.0))
+        .h(px(18.0))
+        .child(
+            div()
+                .absolute()
+                .top_0()
+                .left(px(-1.0))
+                .w(px(2.0))
+                .h(px(18.0))
+                .rounded_sm()
+                .bg(if visible {
+                    rgb(accent)
+                } else {
+                    rgba(0x00000000)
+                }),
+        )
+}
+
+pub fn render_row_icon(
+    item: &LauncherItem,
+    icon_path: Option<&PathBuf>,
+    p: ThemePalette,
+) -> AnyElement {
+    if let Some(path) = icon_path {
+        return img(path.clone())
+            .size(px(20.0))
+            .rounded_sm()
+            .flex_shrink_0()
+            .into_any_element();
+    }
+
+    if let ItemAction::CopyToClipboard(glyph) = &item.action
+        && item.id.starts_with("sym:")
+    {
+        return div()
+            .flex()
+            .flex_shrink_0()
+            .size(px(22.0))
+            .items_center()
+            .justify_center()
+            .rounded_md()
+            .bg(rgb(p.elevated))
+            .border_1()
+            .border_color(rgb(p.subtle_border))
+            .text_sm()
+            .text_color(rgb(0xf4f4f5))
+            .child(glyph.clone())
+            .into_any_element();
+    }
+
+    let badge = match &item.action {
+        ItemAction::CopyToClipboard(_) if item.id.starts_with("calc:") => "=".to_owned(),
+        ItemAction::CopyToClipboard(_) if item.id.starts_with("fx:") => "$".to_owned(),
+        ItemAction::CopyToClipboard(_) => "✦".to_owned(),
+        ItemAction::ToggleBluetooth => "ᛒ".to_owned(),
+        ItemAction::ToggleMute => "♪".to_owned(),
+        ItemAction::OpenUrl(_) => "G".to_owned(),
+        ItemAction::PickScreenColor => "◉".to_owned(),
+        ItemAction::ScanScreenQr => "⊞".to_owned(),
+        ItemAction::OpenSystemMonitor => "⚡".to_owned(),
+        ItemAction::OpenClipboard => "⧉".to_owned(),
+        ItemAction::OpenSettings => "⚙".to_owned(),
+        ItemAction::OpenConfig | ItemAction::ReloadApps | ItemAction::Quit => "⌘".to_owned(),
+        ItemAction::Launch(_) => item
+            .title
+            .chars()
+            .next()
+            .map(|c| c.to_uppercase().to_string())
+            .unwrap_or_else(|| "·".to_owned()),
+    };
+
+    div()
+        .flex()
+        .flex_shrink_0()
+        .size(px(20.0))
+        .items_center()
+        .justify_center()
+        .rounded_sm()
+        .bg(rgb(p.elevated))
+        .text_xs()
+        .text_color(rgb(p.accent))
+        .child(badge)
+        .into_any_element()
+}
+
+pub fn enter_action_label(entry: Option<&ResolvedEntry>) -> &'static str {
+    let Some(entry) = entry else {
+        return "Open";
+    };
+    match entry.item.action {
+        ItemAction::Launch(_)
+        | ItemAction::OpenSettings
+        | ItemAction::OpenClipboard
+        | ItemAction::OpenSystemMonitor => "Open",
+        ItemAction::PickScreenColor => "Pick",
+        ItemAction::ScanScreenQr => "Scan",
+        ItemAction::CopyToClipboard(_) => "Copy",
+        ItemAction::OpenUrl(_) => "Search",
+        ItemAction::ToggleBluetooth | ItemAction::ToggleMute => "Toggle",
+        ItemAction::OpenConfig | ItemAction::ReloadApps | ItemAction::Quit => "Run",
+    }
+}
+
+pub fn keycap(label: &'static str, p: ThemePalette) -> Div {
+    div()
+        .px_1p5()
+        .py_0p5()
+        .rounded_sm()
+        .bg(rgb(p.elevated))
+        .border_1()
+        .border_color(rgb(p.subtle_border))
+        .text_xs()
+        .text_color(rgb(0xd4d4d8))
+        .child(label)
+}
+
