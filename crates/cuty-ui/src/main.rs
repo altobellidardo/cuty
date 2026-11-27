@@ -14,7 +14,7 @@ use cuty_platform::{
     BackgroundEvent, cleanup_tray, config_path, configure_launcher_window, copy_to_clipboard,
     discover_apps, hide_window, icons::load_or_extract_icons, launch_target,
     load_clipboard_history, load_or_create_config, load_usage_stats, pick_screen_color_blocking,
-    qr::scan_screen_qr_codes,
+    qr::{DetectedQr, scan_screen_qr_codes},
     rates::{load_cached_rates, refresh_rates_if_stale},
     read_from_clipboard, resize_and_center_window, save_clipboard_history, save_config,
     save_usage_stats, show_window, start_background_controller, sync_launch_at_login,
@@ -151,7 +151,7 @@ struct CutyLauncher {
     sysmon: SystemSnapshot,
     prev_cpu: Option<CpuSample>,
     picked_color: Option<RgbColor>,
-    qr_results: Vec<String>,
+    qr_results: Vec<DetectedQr>,
     usage: UsageStats,
     /// Cached resolved results: recomputed only when `input`, `items`, or `rates` change.
     matches: Vec<ResolvedEntry>,
@@ -518,6 +518,7 @@ impl CutyLauncher {
                     launcher.is_visible = true;
                     launcher.view_mode = ViewMode::QrResult;
                     launcher.selected_index = 0;
+                    launcher.scroll_offset = 0;
                     if let Some(hwnd) = launcher.hwnd {
                         show_window(hwnd);
                     }
@@ -585,6 +586,7 @@ impl CutyLauncher {
             ItemAction::OpenSystemMonitor => {
                 self.view_mode = ViewMode::SystemMonitor;
                 self.selected_index = 0;
+                self.scroll_offset = 0;
                 self.error_message = None;
                 let (snap, sample) = sample_system(self.prev_cpu);
                 self.sysmon = snap;
@@ -643,7 +645,7 @@ impl CutyLauncher {
         }
 
         if self.view_mode == ViewMode::Settings {
-            if key == "escape" {
+            if matches!(key, "escape" | "backspace") {
                 self.view_mode = ViewMode::Launcher;
                 self.input.clear();
                 self.recompute_matches();
@@ -653,22 +655,31 @@ impl CutyLauncher {
         }
 
         if self.view_mode == ViewMode::QrResult {
+            let max_visible_qr = 5usize;
             match key {
-                "escape" => {
+                "escape" | "backspace" => {
                     self.view_mode = ViewMode::Launcher;
                     self.input.clear();
                     self.recompute_matches();
                 }
-                "up" => self.selected_index = self.selected_index.saturating_sub(1),
+                "up" => {
+                    self.selected_index = self.selected_index.saturating_sub(1);
+                    if self.selected_index < self.scroll_offset {
+                        self.scroll_offset = self.selected_index;
+                    }
+                }
                 "down" => {
                     let count = self.qr_results.len();
                     if count > 0 && self.selected_index + 1 < count {
                         self.selected_index += 1;
+                        if self.selected_index >= self.scroll_offset + max_visible_qr {
+                            self.scroll_offset = self.selected_index + 1 - max_visible_qr;
+                        }
                     }
                 }
                 "enter" | "return" => {
-                    if let Some(code) = self.qr_results.get(self.selected_index).cloned() {
-                        if copy_to_clipboard(&code).is_ok() {
+                    if let Some(qr) = self.qr_results.get(self.selected_index).cloned() {
+                        if copy_to_clipboard(&qr.content).is_ok() {
                             self.hide(cx);
                             return;
                         }
@@ -682,7 +693,7 @@ impl CutyLauncher {
 
         if self.view_mode == ViewMode::ColorResult {
             match key {
-                "escape" => {
+                "escape" | "backspace" => {
                     self.view_mode = ViewMode::Launcher;
                     self.input.clear();
                     self.recompute_matches();
@@ -713,19 +724,26 @@ impl CutyLauncher {
         }
 
         if self.view_mode == ViewMode::SystemMonitor {
+            let max_visible_procs = 4usize;
             match key {
-                "escape" => {
+                "escape" | "backspace" => {
                     self.view_mode = ViewMode::Launcher;
                     self.input.clear();
                     self.recompute_matches();
                 }
                 "up" => {
                     self.selected_index = self.selected_index.saturating_sub(1);
+                    if self.selected_index < self.scroll_offset {
+                        self.scroll_offset = self.selected_index;
+                    }
                 }
                 "down" => {
                     let count = self.sysmon.top_processes.len();
                     if count > 0 && self.selected_index + 1 < count {
                         self.selected_index += 1;
+                        if self.selected_index >= self.scroll_offset + max_visible_procs {
+                            self.scroll_offset = self.selected_index + 1 - max_visible_procs;
+                        }
                     }
                 }
                 "delete" => {
@@ -735,6 +753,13 @@ impl CutyLauncher {
                                 let (snap, sample) = sample_system(self.prev_cpu);
                                 self.sysmon = snap;
                                 self.prev_cpu = Some(sample);
+                                let new_len = self.sysmon.top_processes.len();
+                                if new_len > 0 && self.selected_index >= new_len {
+                                    self.selected_index = new_len - 1;
+                                }
+                                if self.scroll_offset > self.selected_index {
+                                    self.scroll_offset = self.selected_index;
+                                }
                             }
                             Err(err) => self.error_message = Some(err),
                         }
@@ -901,7 +926,10 @@ impl CutyLauncher {
                 self.recompute_matches();
             }
             "backspace" => {
-                if self.input.backspace() {
+                if self.input.is_empty() {
+                    self.view_mode = ViewMode::Launcher;
+                    self.recompute_matches();
+                } else if self.input.backspace() {
                     self.selected_index = 0;
                     self.scroll_offset = 0;
                 }
@@ -975,6 +1003,11 @@ impl CutyLauncher {
             .selected_index
             .min(self.qr_results.len().saturating_sub(1));
 
+        let max_visible_qr = 5usize;
+        let max_qr_offset = self.qr_results.len().saturating_sub(max_visible_qr);
+        let qr_offset = self.scroll_offset.min(max_qr_offset);
+        let qr_end = (qr_offset + max_visible_qr).min(self.qr_results.len());
+
         let body = if self.qr_results.is_empty() {
             div()
                 .flex()
@@ -997,20 +1030,22 @@ impl CutyLauncher {
                         .child("Make sure a QR code is clearly visible and click Scan again"),
                 )
         } else {
-            let rows: Vec<_> = self
-                .qr_results
+            let rows: Vec<_> = self.qr_results[qr_offset..qr_end]
                 .iter()
                 .enumerate()
-                .map(|(idx, code)| {
+                .map(|(offset, qr)| {
+                    let idx = qr_offset + offset;
                     let is_selected = idx == selected_idx;
-                    let is_url = code.starts_with("https://") || code.starts_with("http://");
-                    let copy_val = code.clone();
-                    let open_val = code.clone();
+                    let is_url =
+                        qr.content.starts_with("https://") || qr.content.starts_with("http://");
+                    let copy_val = qr.content.clone();
+                    let open_val = qr.content.clone();
 
                     div()
                         .id(("qr-row", idx))
                         .cursor_pointer()
                         .on_click(cx.listener(move |this, _, _, cx| {
+                            this.selected_index = idx;
                             if copy_to_clipboard(&copy_val).is_ok() {
                                 this.hide(cx);
                             }
@@ -1036,12 +1071,44 @@ impl CutyLauncher {
                         })
                         .child(
                             div()
+                                .flex()
                                 .flex_1()
                                 .min_w_0()
                                 .overflow_hidden()
-                                .text_sm()
-                                .text_color(rgb(0xf4f4f5))
-                                .child(ClipboardHistory::preview(code)),
+                                .items_center()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .px_1p5()
+                                        .py_0p5()
+                                        .rounded_sm()
+                                        .bg(rgb(p.elevated))
+                                        .text_xs()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(rgb(p.accent))
+                                        .child(format!("#{}", idx + 1)),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .min_w_0()
+                                        .overflow_hidden()
+                                        .child(
+                                            div()
+                                                .overflow_hidden()
+                                                .text_sm()
+                                                .text_color(rgb(0xf4f4f5))
+                                                .child(ClipboardHistory::preview(&qr.content)),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(rgb(0x71717a))
+                                                .child(qr.region_label.clone()),
+                                        ),
+                                ),
                         )
                         .child(
                             div()
@@ -1465,13 +1532,20 @@ impl CutyLauncher {
                 )
         };
 
-        let proc_rows: Vec<_> = self
+        let max_visible_procs = 4usize;
+        let max_proc_offset = self
             .sysmon
             .top_processes
+            .len()
+            .saturating_sub(max_visible_procs);
+        let proc_offset = self.scroll_offset.min(max_proc_offset);
+        let proc_end = (proc_offset + max_visible_procs).min(self.sysmon.top_processes.len());
+
+        let proc_rows: Vec<_> = self.sysmon.top_processes[proc_offset..proc_end]
             .iter()
             .enumerate()
-            .take(4)
-            .map(|(idx, proc_info)| {
+            .map(|(offset, proc_info)| {
+                let idx = proc_offset + offset;
                 let is_selected = idx == selected_idx;
                 let pid = proc_info.pid;
                 div()

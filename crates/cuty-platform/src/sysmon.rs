@@ -41,7 +41,7 @@ pub fn sample_system(prev_cpu: Option<CpuSample>) -> (SystemSnapshot, CpuSample)
         };
 
         let (ram_used_gb, ram_total_gb, ram_percent) = read_memory_status();
-        let top_processes = read_top_processes(6);
+        let top_processes = read_top_processes(12);
 
         (
             SystemSnapshot {

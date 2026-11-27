@@ -1,5 +1,12 @@
-/// Captures the visible Windows virtual screen and decodes any QR codes locally using `rqrr`.
-pub fn scan_screen_qr_codes() -> Result<Vec<String>, String> {
+/// A decoded QR code found on screen, tagged with its approximate screen region.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DetectedQr {
+    pub content: String,
+    pub region_label: String,
+}
+
+/// Captures the visible Windows virtual screen and decodes all visible QR codes locally.
+pub fn scan_screen_qr_codes() -> Result<Vec<DetectedQr>, String> {
     #[cfg(target_os = "windows")]
     {
         let (width, height, luma) = capture_screen_luma()?;
@@ -12,8 +19,8 @@ pub fn scan_screen_qr_codes() -> Result<Vec<String>, String> {
     }
 }
 
-/// Decodes all unique QR code payloads from an 8-bit grayscale buffer.
-pub fn decode_qr_from_luma(width: usize, height: usize, luma: &[u8]) -> Vec<String> {
+/// Decodes all unique QR code payloads from an 8-bit grayscale buffer, annotated with screen region.
+pub fn decode_qr_from_luma(width: usize, height: usize, luma: &[u8]) -> Vec<DetectedQr> {
     if width == 0 || height == 0 || luma.len() < width * height {
         return Vec::new();
     }
@@ -22,16 +29,51 @@ pub fn decode_qr_from_luma(width: usize, height: usize, luma: &[u8]) -> Vec<Stri
         rqrr::PreparedImage::prepare_from_greyscale(width, height, |x, y| luma[y * width + x]);
     let grids = prepared.detect_grids();
 
-    let mut results = Vec::new();
+    let mut results: Vec<DetectedQr> = Vec::new();
     for grid in grids {
+        let bounds = grid.bounds;
+        let cx = (bounds[0].x + bounds[1].x + bounds[2].x + bounds[3].x) as f32 / 4.0;
+        let cy = (bounds[0].y + bounds[1].y + bounds[2].y + bounds[3].y) as f32 / 4.0;
+        let region = describe_region(cx, cy, width as f32, height as f32);
+
         if let Ok((_, content)) = grid.decode() {
             let trimmed = content.trim().to_owned();
-            if !trimmed.is_empty() && !results.contains(&trimmed) {
-                results.push(trimmed);
+            if !trimmed.is_empty() && !results.iter().any(|r| r.content == trimmed) {
+                results.push(DetectedQr {
+                    content: trimmed,
+                    region_label: region,
+                });
             }
         }
     }
     results
+}
+
+fn describe_region(cx: f32, cy: f32, width: f32, height: f32) -> String {
+    let rx = (cx / width.max(1.0)).clamp(0.0, 1.0);
+    let ry = (cy / height.max(1.0)).clamp(0.0, 1.0);
+
+    let v = if ry < 0.33 {
+        "Top"
+    } else if ry > 0.67 {
+        "Bottom"
+    } else {
+        "Middle"
+    };
+
+    let h = if rx < 0.33 {
+        "Left"
+    } else if rx > 0.67 {
+        "Right"
+    } else {
+        "Center"
+    };
+
+    if v == "Middle" && h == "Center" {
+        "Center".to_owned()
+    } else {
+        format!("{v}-{h}")
+    }
 }
 
 #[cfg(target_os = "windows")]
@@ -119,7 +161,7 @@ fn capture_screen_luma() -> Result<(usize, usize, Vec<u8>), String> {
         let bmi = BitmapInfoHeader {
             bi_size: std::mem::size_of::<BitmapInfoHeader>() as u32,
             bi_width: vw,
-            bi_height: -vh, // top-down
+            bi_height: -vh,
             bi_planes: 1,
             bi_bit_count: 32,
             bi_compression: BI_RGB,
@@ -171,5 +213,15 @@ mod tests {
     fn blank_image_returns_no_qr_codes() {
         let blank = vec![255u8; 64 * 64];
         assert!(decode_qr_from_luma(64, 64, &blank).is_empty());
+    }
+
+    #[test]
+    fn describes_screen_quadrants_accurately() {
+        assert_eq!(describe_region(100.0, 100.0, 1920.0, 1080.0), "Top-Left");
+        assert_eq!(describe_region(960.0, 540.0, 1920.0, 1080.0), "Center");
+        assert_eq!(
+            describe_region(1800.0, 950.0, 1920.0, 1080.0),
+            "Bottom-Right"
+        );
     }
 }
