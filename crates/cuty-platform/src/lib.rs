@@ -1,5 +1,6 @@
 pub mod icons;
 pub mod rates;
+pub mod sysmon;
 
 use std::collections::HashSet;
 use std::fs;

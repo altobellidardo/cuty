@@ -17,6 +17,7 @@ pub enum ItemAction {
     CopyToClipboard(String),
     ToggleBluetooth,
     ToggleMute,
+    OpenSystemMonitor,
     OpenClipboard,
     OpenSettings,
     OpenConfig,
@@ -248,13 +249,19 @@ pub struct MatchResult<'a> {
 }
 
 /// Built-in Cuty commands searchable directly alongside applications.
-fn builtin_commands() -> [LauncherItem; 7] {
+fn builtin_commands() -> [LauncherItem; 8] {
     [
         LauncherItem {
             id: "cmd:clipboard".into(),
             title: "Clipboard History".into(),
             subtitle: "Search recent copied items".into(),
             action: ItemAction::OpenClipboard,
+        },
+        LauncherItem {
+            id: "cmd:sysmon".into(),
+            title: "System Resource Monitor".into(),
+            subtitle: "Live CPU, RAM & top processes".into(),
+            action: ItemAction::OpenSystemMonitor,
         },
         LauncherItem {
             id: "cmd:settings".into(),

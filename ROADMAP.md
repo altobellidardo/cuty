@@ -28,7 +28,7 @@ Windows-first desktop launcher built 100% in Rust with `gpui` and Hexagonal Arch
 - [x] **#3 Clipboard History**: Persistent searchable history (`%APPDATA%\cuty\clipboard.txt`) via event-driven Win32 `AddClipboardFormatListener` (0% idle CPU) with instant copy, delete, and clear.
 
 ### Phase 3 — System, Visual & Symbol Tools
-- [ ] **System Resource Monitor**: Lightweight live view of CPU/RAM usage and top processes directly inside Cuty.
+- [x] **System Resource Monitor**: Lightweight live view of CPU/RAM usage and top processes directly inside Cuty (native Win32 `GetSystemTimes` + `GlobalMemoryStatusEx` + Toolhelp32, `Del` to kill).
 - [x] **Bluetooth & Audio Mute Toggle**: One-keystroke `Toggle Bluetooth` (WinRT Radio API) and `Toggle Mute / Unmute` (`VK_VOLUME_MUTE`) directly from search.
 - [ ] **#11 Color Picker & Converter**: Screen eyedropper + live `HEX ↔ RGB ↔ HSL` conversion.
 - [ ] **Screen QR Code Reader**: Capture screen/region, decode any visible QR code locally, and copy or open the URL directly.
