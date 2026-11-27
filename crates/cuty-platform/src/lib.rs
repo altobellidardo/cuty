@@ -1,4 +1,5 @@
 pub mod icons;
+pub mod qr;
 pub mod rates;
 pub mod sysmon;
 

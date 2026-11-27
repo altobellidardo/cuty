@@ -14,6 +14,7 @@ use cuty_platform::{
     BackgroundEvent, cleanup_tray, config_path, configure_launcher_window, copy_to_clipboard,
     discover_apps, hide_window, icons::load_or_extract_icons, launch_target,
     load_clipboard_history, load_or_create_config, load_usage_stats, pick_screen_color_blocking,
+    qr::scan_screen_qr_codes,
     rates::{load_cached_rates, refresh_rates_if_stale},
     read_from_clipboard, resize_and_center_window, save_clipboard_history, save_config,
     save_usage_stats, show_window, start_background_controller, sync_launch_at_login,
@@ -130,6 +131,7 @@ enum ViewMode {
     Clipboard,
     SystemMonitor,
     ColorResult,
+    QrResult,
     Settings,
 }
 
@@ -149,6 +151,7 @@ struct CutyLauncher {
     sysmon: SystemSnapshot,
     prev_cpu: Option<CpuSample>,
     picked_color: Option<RgbColor>,
+    qr_results: Vec<String>,
     usage: UsageStats,
     /// Cached resolved results: recomputed only when `input`, `items`, or `rates` change.
     matches: Vec<ResolvedEntry>,
@@ -343,6 +346,7 @@ impl CutyLauncher {
             sysmon: SystemSnapshot::default(),
             prev_cpu: None,
             picked_color: None,
+            qr_results: Vec::new(),
             usage,
             matches: Vec::new(),
             selected_index: 0,
@@ -486,6 +490,46 @@ impl CutyLauncher {
         .detach();
     }
 
+    fn start_qr_scan(&mut self, cx: &mut Context<Self>) {
+        self.hide(cx);
+        let window_handle = self.window_handle;
+        cx.spawn(async move |this, cx| {
+            // Brief delay so the hidden Cuty window is fully off-screen before BitBlt.
+            cx.background_executor()
+                .timer(Duration::from_millis(120))
+                .await;
+            let scanned = cx
+                .background_executor()
+                .spawn(async move { scan_screen_qr_codes() })
+                .await;
+
+            let _ = window_handle.update(cx, |_, window, cx| {
+                let _ = this.update(cx, |launcher, cx| {
+                    match scanned {
+                        Ok(codes) => {
+                            launcher.qr_results = codes;
+                            launcher.error_message = None;
+                        }
+                        Err(err) => {
+                            launcher.qr_results.clear();
+                            launcher.error_message = Some(err);
+                        }
+                    }
+                    launcher.is_visible = true;
+                    launcher.view_mode = ViewMode::QrResult;
+                    launcher.selected_index = 0;
+                    if let Some(hwnd) = launcher.hwnd {
+                        show_window(hwnd);
+                    }
+                    window.activate_window();
+                    window.focus(&launcher.focus_handle);
+                    cx.notify();
+                });
+            });
+        })
+        .detach();
+    }
+
     fn execute_index(&mut self, index: usize, cx: &mut Context<Self>) {
         let Some(entry) = self.matches.get(index).cloned() else {
             return;
@@ -534,6 +578,9 @@ impl CutyLauncher {
             }
             ItemAction::PickScreenColor => {
                 self.start_color_pick(cx);
+            }
+            ItemAction::ScanScreenQr => {
+                self.start_qr_scan(cx);
             }
             ItemAction::OpenSystemMonitor => {
                 self.view_mode = ViewMode::SystemMonitor;
@@ -602,6 +649,34 @@ impl CutyLauncher {
                 self.recompute_matches();
                 cx.notify();
             }
+            return;
+        }
+
+        if self.view_mode == ViewMode::QrResult {
+            match key {
+                "escape" => {
+                    self.view_mode = ViewMode::Launcher;
+                    self.input.clear();
+                    self.recompute_matches();
+                }
+                "up" => self.selected_index = self.selected_index.saturating_sub(1),
+                "down" => {
+                    let count = self.qr_results.len();
+                    if count > 0 && self.selected_index + 1 < count {
+                        self.selected_index += 1;
+                    }
+                }
+                "enter" | "return" => {
+                    if let Some(code) = self.qr_results.get(self.selected_index).cloned() {
+                        if copy_to_clipboard(&code).is_ok() {
+                            self.hide(cx);
+                            return;
+                        }
+                    }
+                }
+                _ => {}
+            }
+            cx.notify();
             return;
         }
 
@@ -891,6 +966,226 @@ impl CutyLauncher {
         }
 
         cx.notify();
+    }
+
+    fn render_qr_result_view(&self, cx: &mut Context<Self>) -> Div {
+        let p = self.palette();
+        let body_h = list_height(self.config.size);
+        let selected_idx = self
+            .selected_index
+            .min(self.qr_results.len().saturating_sub(1));
+
+        let body = if self.qr_results.is_empty() {
+            div()
+                .flex()
+                .flex_col()
+                .h(px(body_h))
+                .flex_shrink_0()
+                .items_center()
+                .justify_center()
+                .gap_2()
+                .child(
+                    div()
+                        .text_sm()
+                        .text_color(rgb(0xa1a1aa))
+                        .child("No QR codes detected on screen"),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(rgb(0x71717a))
+                        .child("Make sure a QR code is clearly visible and click Scan again"),
+                )
+        } else {
+            let rows: Vec<_> = self
+                .qr_results
+                .iter()
+                .enumerate()
+                .map(|(idx, code)| {
+                    let is_selected = idx == selected_idx;
+                    let is_url = code.starts_with("https://") || code.starts_with("http://");
+                    let copy_val = code.clone();
+                    let open_val = code.clone();
+
+                    div()
+                        .id(("qr-row", idx))
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if copy_to_clipboard(&copy_val).is_ok() {
+                                this.hide(cx);
+                            }
+                        }))
+                        .flex()
+                        .flex_shrink_0()
+                        .h(px(44.0))
+                        .items_center()
+                        .justify_between()
+                        .gap_3()
+                        .px_3()
+                        .rounded_lg()
+                        .border_1()
+                        .border_color(if is_selected {
+                            rgb(p.active_row_border)
+                        } else {
+                            rgb(p.subtle_border)
+                        })
+                        .bg(if is_selected {
+                            rgb(p.active_row_bg)
+                        } else {
+                            rgb(p.hover)
+                        })
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .text_sm()
+                                .text_color(rgb(0xf4f4f5))
+                                .child(ClipboardHistory::preview(code)),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_shrink_0()
+                                .items_center()
+                                .gap_2()
+                                .when(is_url, |el| {
+                                    el.child(
+                                        div()
+                                            .id(("qr-open", idx))
+                                            .cursor_pointer()
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                if launch_target(&open_val).is_ok() {
+                                                    this.hide(cx);
+                                                }
+                                            }))
+                                            .px_2()
+                                            .py_0p5()
+                                            .rounded_md()
+                                            .bg(rgb(p.elevated))
+                                            .border_1()
+                                            .border_color(rgb(p.subtle_border))
+                                            .text_xs()
+                                            .text_color(rgb(p.accent))
+                                            .child("Open ↗"),
+                                    )
+                                })
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(rgb(p.accent))
+                                        .child(if is_selected { "↵ Copy" } else { "Copy" }),
+                                ),
+                        )
+                })
+                .collect();
+
+            div()
+                .flex()
+                .flex_col()
+                .h(px(body_h))
+                .flex_shrink_0()
+                .overflow_hidden()
+                .gap_2()
+                .children(rows)
+        };
+
+        div()
+            .flex()
+            .flex_col()
+            .size_full()
+            .bg(rgb(p.surface))
+            .border_1()
+            .border_color(rgb(p.inner_border))
+            .rounded(px(INNER_RADIUS))
+            .p(px(OUTER_PADDING))
+            .gap(px(SECTION_GAP))
+            .child(
+                div()
+                    .flex()
+                    .flex_shrink_0()
+                    .h(px(HEADER_HEIGHT))
+                    .items_center()
+                    .justify_between()
+                    .px_3()
+                    .rounded(px(10.0))
+                    .bg(rgb(p.elevated))
+                    .border_1()
+                    .border_color(rgb(p.subtle_border))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .id("qr-back-btn")
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.view_mode = ViewMode::Launcher;
+                                        this.input.clear();
+                                        this.recompute_matches();
+                                        cx.notify();
+                                    }))
+                                    .px_2()
+                                    .py_0p5()
+                                    .rounded_md()
+                                    .bg(rgb(p.hover))
+                                    .text_xs()
+                                    .text_color(rgb(p.accent))
+                                    .child("← Back"),
+                            )
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(0xf4f4f5))
+                                    .child("Screen QR Code Reader"),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id("qr-scan-again")
+                            .cursor_pointer()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.start_qr_scan(cx);
+                            }))
+                            .px_2()
+                            .py_0p5()
+                            .rounded_md()
+                            .bg(rgb(p.active_row_bg))
+                            .border_1()
+                            .border_color(rgb(p.active_row_border))
+                            .text_xs()
+                            .text_color(rgb(p.accent))
+                            .child("Scan again"),
+                    ),
+            )
+            .child(body)
+            .child(
+                div()
+                    .flex()
+                    .flex_shrink_0()
+                    .h(px(FOOTER_HEIGHT))
+                    .items_center()
+                    .justify_between()
+                    .pt_2()
+                    .border_t_1()
+                    .border_color(rgb(p.elevated))
+                    .text_xs()
+                    .text_color(rgb(0x71717a))
+                    .child(format!("{} QR code(s) found", self.qr_results.len()))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(keycap("↵", p))
+                            .child("Copy")
+                            .child(keycap("Esc", p))
+                            .child("Back"),
+                    ),
+            )
     }
 
     fn render_color_result_view(&self, cx: &mut Context<Self>) -> Div {
@@ -2395,6 +2690,7 @@ fn render_row_icon(
         ItemAction::ToggleMute => "♪".to_owned(),
         ItemAction::OpenUrl(_) => "G".to_owned(),
         ItemAction::PickScreenColor => "◉".to_owned(),
+        ItemAction::ScanScreenQr => "⊞".to_owned(),
         ItemAction::OpenSystemMonitor => "⚡".to_owned(),
         ItemAction::OpenClipboard => "⧉".to_owned(),
         ItemAction::OpenSettings => "⚙".to_owned(),
@@ -2431,6 +2727,7 @@ fn enter_action_label(entry: Option<&ResolvedEntry>) -> &'static str {
         | ItemAction::OpenClipboard
         | ItemAction::OpenSystemMonitor => "Open",
         ItemAction::PickScreenColor => "Pick",
+        ItemAction::ScanScreenQr => "Scan",
         ItemAction::CopyToClipboard(_) => "Copy",
         ItemAction::OpenUrl(_) => "Search",
         ItemAction::ToggleBluetooth | ItemAction::ToggleMute => "Toggle",
@@ -2463,6 +2760,8 @@ impl Render for CutyLauncher {
             self.render_sysmon_view(cx)
         } else if self.view_mode == ViewMode::ColorResult {
             self.render_color_result_view(cx)
+        } else if self.view_mode == ViewMode::QrResult {
+            self.render_qr_result_view(cx)
         } else {
             let visible_rows = self.visible_rows();
             let list_h = list_height(self.config.size);

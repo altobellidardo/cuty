@@ -6,3 +6,4 @@ license.workspace = true
 
 [dependencies]
 cuty-core = { path = "../cuty-core" }
+rqrr = "0.11"

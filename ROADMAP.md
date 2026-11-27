@@ -31,7 +31,7 @@ Windows-first desktop launcher built 100% in Rust with `gpui` and Hexagonal Arch
 - [x] **System Resource Monitor**: Lightweight live view of CPU/RAM usage and top processes directly inside Cuty (native Win32 `GetSystemTimes` + `GlobalMemoryStatusEx` + Toolhelp32, `Del` to kill).
 - [x] **Bluetooth & Audio Mute Toggle**: One-keystroke `Toggle Bluetooth` (WinRT Radio API) and `Toggle Mute / Unmute` (`VK_VOLUME_MUTE`) directly from search.
 - [x] **#11 Color Picker & Converter**: Screen pixel eyedropper (click anywhere on screen, `Esc` to cancel) + live `HEX ↔ RGB ↔ HSL` conversion inline and in dedicated picker view.
-- [ ] **Screen QR Code Reader**: Capture screen/region, decode any visible QR code locally, and copy or open the URL directly.
+- [x] **Screen QR Code Reader**: Capture virtual screen locally via Win32 `BitBlt`, decode visible QR codes with `rqrr`, and copy or open URLs directly.
 - [x] **#12 Emoji & Symbols Picker**: Direct search for emojis and technical/math symbols (`@`, `Ω`, `π`, `τ`, arrows, operators, etc.) with instant clipboard copy.
 
 ### Phase 4 — Extensibility & AI Agents

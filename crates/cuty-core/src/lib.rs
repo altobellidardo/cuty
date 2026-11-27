@@ -19,6 +19,7 @@ pub enum ItemAction {
     ToggleBluetooth,
     ToggleMute,
     PickScreenColor,
+    ScanScreenQr,
     OpenSystemMonitor,
     OpenClipboard,
     OpenSettings,
@@ -251,7 +252,7 @@ pub struct MatchResult<'a> {
 }
 
 /// Built-in Cuty commands searchable directly alongside applications.
-fn builtin_commands() -> [LauncherItem; 9] {
+fn builtin_commands() -> [LauncherItem; 10] {
     [
         LauncherItem {
             id: "cmd:clipboard".into(),
@@ -264,6 +265,12 @@ fn builtin_commands() -> [LauncherItem; 9] {
             title: "Color Picker".into(),
             subtitle: "Pick screen pixel · HEX / RGB / HSL".into(),
             action: ItemAction::PickScreenColor,
+        },
+        LauncherItem {
+            id: "cmd:qr".into(),
+            title: "Scan Screen QR Code".into(),
+            subtitle: "Decode QR codes visible on screen".into(),
+            action: ItemAction::ScanScreenQr,
         },
         LauncherItem {
             id: "cmd:sysmon".into(),
