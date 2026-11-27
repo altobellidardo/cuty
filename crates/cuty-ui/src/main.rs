@@ -385,12 +385,16 @@ impl CutyLauncher {
         cx.notify();
     }
 
-    fn set_size(&mut self, size_preset: SizePreset, cx: &mut Context<Self>) {
+    fn set_size(&mut self, size_preset: SizePreset, window: &mut Window, cx: &mut Context<Self>) {
         self.config.size = size_preset;
         save_config(&self.config);
+        let w = size_preset.width();
+        let h = window_height(size_preset);
+        window.resize(size(px(w), px(h)));
         if let Some(hwnd) = self.hwnd {
-            resize_and_center_window(hwnd, size_preset.width(), window_height(size_preset));
+            resize_and_center_window(hwnd, w, h);
         }
+        window.refresh();
         cx.notify();
     }
 
@@ -2457,7 +2461,9 @@ impl CutyLauncher {
             div()
                 .id(("size-btn", idx))
                 .cursor_pointer()
-                .on_click(cx.listener(move |this, _, _, cx| this.set_size(preset, cx)))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.set_size(preset, window, cx)
+                }))
                 .flex()
                 .flex_1()
                 .items_center()

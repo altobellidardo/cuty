@@ -421,6 +421,7 @@ pub fn resize_and_center_window(hwnd: isize, logical_w: f32, logical_h: f32) {
         const SM_CYSCREEN: i32 = 1;
         const SWP_NOZORDER: u32 = 0x0004;
         const SWP_NOACTIVATE: u32 = 0x0010;
+        const SWP_FRAMECHANGED: u32 = 0x0020;
 
         #[link(name = "user32")]
         unsafe extern "system" {
@@ -447,7 +448,15 @@ pub fn resize_and_center_window(hwnd: isize, logical_w: f32, logical_h: f32) {
             let screen_h = GetSystemMetrics(SM_CYSCREEN);
             let x = (screen_w - phys_w) / 2;
             let y = (screen_h - phys_h) / 2;
-            let _ = SetWindowPos(hwnd, 0, x, y, phys_w, phys_h, SWP_NOZORDER | SWP_NOACTIVATE);
+            let _ = SetWindowPos(
+                hwnd,
+                0,
+                x,
+                y,
+                phys_w,
+                phys_h,
+                SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+            );
         }
     }
 
