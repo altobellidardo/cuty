@@ -1,0 +1,1578 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
+use cuty_core::{
+    Config, ItemAction, LauncherItem, ResolvedEntry, SizePreset, ThemePreset, UsageStats,
+    currency::DollarRates, input::TextInput, resolve_query,
+};
+use cuty_platform::{
+    BackgroundEvent, cleanup_tray, config_path, configure_launcher_window, copy_to_clipboard,
+    discover_apps, hide_window, icons::load_or_extract_icons, launch_target,
+    load_or_create_config, load_usage_stats,
+    rates::{load_cached_rates, refresh_rates_if_stale},
+    read_from_clipboard, resize_and_center_window, save_config, save_usage_stats, show_window,
+    start_background_controller, sync_launch_at_login, toggle_bluetooth_async, toggle_mute,
+};
+use gpui::*;
+
+const CALC_CARD_HEIGHT: f32 = 96.0;
+const CURRENCY_PANEL_HEIGHT: f32 = 132.0;
+const OUTER_BORDER: f32 = 1.0;
+const BEZEL_INSET: f32 = 4.0;
+const INNER_BORDER: f32 = 1.0;
+const OUTER_RADIUS: f32 = 18.0;
+const INNER_RADIUS: f32 = OUTER_RADIUS - OUTER_BORDER - BEZEL_INSET;
+const ROW_HEIGHT: f32 = 36.0;
+const ROW_GAP: f32 = 4.0;
+const HEADER_HEIGHT: f32 = 44.0;
+const FOOTER_HEIGHT: f32 = 32.0;
+const OUTER_PADDING: f32 = 12.0;
+const SECTION_GAP: f32 = 8.0;
+
+fn list_height(size: SizePreset) -> f32 {
+    let rows = size.visible_rows() as f32;
+    rows * ROW_HEIGHT + (rows - 1.0) * ROW_GAP
+}
+
+fn window_height(size: SizePreset) -> f32 {
+    (OUTER_BORDER + BEZEL_INSET + INNER_BORDER + OUTER_PADDING) * 2.0
+        + HEADER_HEIGHT
+        + list_height(size)
+        + FOOTER_HEIGHT
+        + SECTION_GAP * 2.0
+}
+
+#[derive(Clone, Copy)]
+struct ThemePalette {
+    outer_bg: u32,
+    outer_border: u32,
+    surface: u32,
+    inner_border: u32,
+    elevated: u32,
+    hover: u32,
+    subtle_border: u32,
+    accent: u32,
+    selection_bg: u32,
+}
+
+impl ThemePalette {
+    fn from_preset(preset: ThemePreset) -> Self {
+        match preset {
+            ThemePreset::Obsidian => Self {
+                outer_bg: 0x101013,
+                outer_border: 0x27272d,
+                surface: 0x18181b,
+                inner_border: 0x3a3a42,
+                elevated: 0x27272a,
+                hover: 0x202026,
+                subtle_border: 0x3f3f46,
+                accent: 0x38bdf8,
+                selection_bg: 0x0369a1cc,
+            },
+            ThemePreset::Midnight => Self {
+                outer_bg: 0x0b0b14,
+                outer_border: 0x23233a,
+                surface: 0x12121f,
+                inner_border: 0x333352,
+                elevated: 0x1e1e33,
+                hover: 0x18182a,
+                subtle_border: 0x363656,
+                accent: 0xa78bfa,
+                selection_bg: 0x6d28d9cc,
+            },
+            ThemePreset::Nord => Self {
+                outer_bg: 0x1e222a,
+                outer_border: 0x323946,
+                surface: 0x252a34,
+                inner_border: 0x434c5e,
+                elevated: 0x313846,
+                hover: 0x2b313e,
+                subtle_border: 0x4c566a,
+                accent: 0x88c0d0,
+                selection_bg: 0x4c7c8fcc,
+            },
+            ThemePreset::Rose => Self {
+                outer_bg: 0x130e12,
+                outer_border: 0x30222b,
+                surface: 0x1b1419,
+                inner_border: 0x473340,
+                elevated: 0x291e26,
+                hover: 0x22181f,
+                subtle_border: 0x4d3745,
+                accent: 0xfb7185,
+                selection_bg: 0xbe123ccc,
+            },
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ViewMode {
+    Launcher,
+    Settings,
+}
+
+struct CutyLauncher {
+    hwnd: Option<isize>,
+    focus_handle: FocusHandle,
+    _activation_sub: Subscription,
+    is_visible: bool,
+    view_mode: ViewMode,
+    config: Config,
+    input: TextInput,
+    items: Vec<LauncherItem>,
+    icons: HashMap<String, PathBuf>,
+    rates: Option<DollarRates>,
+    usage: UsageStats,
+    /// Cached resolved results: recomputed only when `input`, `items`, or `rates` change.
+    matches: Vec<ResolvedEntry>,
+    selected_index: usize,
+    scroll_offset: usize,
+    cursor_visible: bool,
+    error_message: Option<String>,
+}
+
+impl CutyLauncher {
+    fn new(config: Config, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let focus_handle = cx.focus_handle();
+        window.focus(&focus_handle);
+        let hwnd = configure_launcher_window();
+
+        sync_launch_at_login(config.launch_at_login);
+
+        let items = discover_apps();
+        let usage = load_usage_stats();
+        let rates = load_cached_rates();
+
+        // Refresh Argentina USD rates in the background if missing or older than 15 minutes.
+        cx.spawn(async move |this, cx| {
+            let fresh = cx
+                .background_executor()
+                .spawn(async move { refresh_rates_if_stale() })
+                .await;
+            if let Some(fresh_rates) = fresh {
+                let _ = this.update(cx, |launcher, cx| {
+                    launcher.rates = Some(fresh_rates);
+                    launcher.recompute_matches();
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+
+        let icon_targets: Vec<(String, String)> = items
+            .iter()
+            .filter_map(|item| match &item.action {
+                ItemAction::Launch(target) => Some((item.id.clone(), target.clone())),
+                _ => None,
+            })
+            .collect();
+
+        // Extract/load 32x32 PNG icons asynchronously on a background thread (0ms startup delay).
+        cx.spawn(async move |this, cx| {
+            let loaded = cx
+                .background_executor()
+                .spawn(async move { load_or_extract_icons(&icon_targets) })
+                .await;
+            let _ = this.update(cx, |launcher, cx| {
+                launcher.icons = loaded;
+                cx.notify();
+            });
+        })
+        .detach();
+
+        let activation_sub = cx.observe_window_activation(window, |this, window, cx| {
+            if !window.is_window_active() && this.is_visible {
+                this.hide(cx);
+            }
+        });
+
+        let mut error_message = None;
+        match start_background_controller(&config.hotkey) {
+            Ok(event_rx) => {
+                let rx = Arc::new(std::sync::Mutex::new(event_rx));
+                let window_handle = window.window_handle();
+                cx.spawn(async move |this, cx| {
+                    loop {
+                        let rx_clone = Arc::clone(&rx);
+                        let event = cx
+                            .background_executor()
+                            .spawn(async move {
+                                rx_clone.lock().ok().and_then(|guard| guard.recv().ok())
+                            })
+                            .await;
+
+                        let Some(event) = event else {
+                            break;
+                        };
+
+                        let updated = window_handle.update(cx, |_, window, cx| {
+                            let _ = this.update(cx, |launcher, cx| match event {
+                                BackgroundEvent::ToggleLauncher => {
+                                    launcher.toggle_visibility(window, cx);
+                                }
+                                BackgroundEvent::ShowLauncher => {
+                                    launcher.show(window, cx);
+                                }
+                                BackgroundEvent::ReloadApps => {
+                                    launcher.reload_apps(cx);
+                                }
+                                BackgroundEvent::Quit => {
+                                    cleanup_tray();
+                                    cx.quit();
+                                }
+                            });
+                        });
+                        if updated.is_err() {
+                            break;
+                        }
+                    }
+                })
+                .detach();
+            }
+            Err(err) => {
+                error_message = Some(err);
+            }
+        }
+
+        // Cursor blink timer: does zero work and triggers zero redraws while hidden.
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(530))
+                    .await;
+                let Ok(()) = this.update(cx, |launcher, cx| {
+                    if launcher.is_visible && launcher.view_mode == ViewMode::Launcher {
+                        launcher.cursor_visible = !launcher.cursor_visible;
+                        cx.notify();
+                    }
+                }) else {
+                    break;
+                };
+            }
+        })
+        .detach();
+
+        let mut launcher = Self {
+            hwnd,
+            focus_handle,
+            _activation_sub: activation_sub,
+            is_visible: true,
+            view_mode: ViewMode::Launcher,
+            config,
+            input: TextInput::default(),
+            items,
+            icons: HashMap::new(),
+            rates,
+            usage,
+            matches: Vec::new(),
+            selected_index: 0,
+            scroll_offset: 0,
+            cursor_visible: true,
+            error_message,
+        };
+        launcher.recompute_matches();
+        launcher
+    }
+
+    fn palette(&self) -> ThemePalette {
+        ThemePalette::from_preset(self.config.theme)
+    }
+
+    fn visible_rows(&self) -> usize {
+        self.config.size.visible_rows()
+    }
+
+    fn set_theme(&mut self, theme: ThemePreset, cx: &mut Context<Self>) {
+        self.config.theme = theme;
+        save_config(&self.config);
+        cx.notify();
+    }
+
+    fn set_size(&mut self, size_preset: SizePreset, cx: &mut Context<Self>) {
+        self.config.size = size_preset;
+        save_config(&self.config);
+        if let Some(hwnd) = self.hwnd {
+            resize_and_center_window(hwnd, size_preset.width(), window_height(size_preset));
+        }
+        cx.notify();
+    }
+
+    fn toggle_launch_at_login(&mut self, cx: &mut Context<Self>) {
+        self.config.launch_at_login = !self.config.launch_at_login;
+        sync_launch_at_login(self.config.launch_at_login);
+        save_config(&self.config);
+        cx.notify();
+    }
+
+    fn hide(&mut self, cx: &mut Context<Self>) {
+        self.is_visible = false;
+        self.view_mode = ViewMode::Launcher;
+        if let Some(hwnd) = self.hwnd {
+            hide_window(hwnd);
+        }
+        cx.notify();
+    }
+
+    fn show(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.is_visible = true;
+        self.view_mode = ViewMode::Launcher;
+        self.input.clear();
+        self.error_message = None;
+        self.cursor_visible = true;
+        self.recompute_matches();
+        if let Some(hwnd) = self.hwnd {
+            show_window(hwnd);
+        }
+        window.activate_window();
+        window.focus(&self.focus_handle);
+        cx.notify();
+    }
+
+    fn toggle_visibility(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_visible {
+            self.hide(cx);
+        } else {
+            self.show(window, cx);
+        }
+    }
+
+    fn reload_apps(&mut self, cx: &mut Context<Self>) {
+        self.items = discover_apps();
+        self.input.clear();
+        self.recompute_matches();
+
+        let icon_targets: Vec<(String, String)> = self
+            .items
+            .iter()
+            .filter_map(|item| match &item.action {
+                ItemAction::Launch(target) => Some((item.id.clone(), target.clone())),
+                _ => None,
+            })
+            .collect();
+
+        cx.spawn(async move |this, cx| {
+            let loaded = cx
+                .background_executor()
+                .spawn(async move { load_or_extract_icons(&icon_targets) })
+                .await;
+            let _ = this.update(cx, |launcher, cx| {
+                launcher.icons = loaded;
+                cx.notify();
+            });
+        })
+        .detach();
+
+        cx.notify();
+    }
+
+    fn recompute_matches(&mut self) {
+        self.matches = resolve_query(
+            &self.items,
+            self.input.text(),
+            &self.usage,
+            self.rates.as_ref(),
+        );
+        self.selected_index = 0;
+        self.scroll_offset = 0;
+    }
+
+    fn execute_index(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(entry) = self.matches.get(index).cloned() else {
+            return;
+        };
+
+        match entry.item.action {
+            ItemAction::Launch(target_id) => match launch_target(&target_id) {
+                Ok(()) => {
+                    self.usage.record_launch(&entry.item.id);
+                    save_usage_stats(&self.usage);
+                    self.hide(cx);
+                }
+                Err(err) => {
+                    self.error_message = Some(err);
+                    cx.notify();
+                }
+            },
+            ItemAction::OpenUrl(url) => {
+                if !url.starts_with("https://") {
+                    self.error_message = Some("Blocked non-HTTPS URL".to_owned());
+                    cx.notify();
+                    return;
+                }
+                match launch_target(&url) {
+                    Ok(()) => self.hide(cx),
+                    Err(err) => {
+                        self.error_message = Some(err);
+                        cx.notify();
+                    }
+                }
+            }
+            ItemAction::CopyToClipboard(text) => match copy_to_clipboard(&text) {
+                Ok(()) => self.hide(cx),
+                Err(err) => {
+                    self.error_message = Some(err);
+                    cx.notify();
+                }
+            },
+            ItemAction::ToggleBluetooth => {
+                toggle_bluetooth_async();
+                self.hide(cx);
+            }
+            ItemAction::ToggleMute => {
+                toggle_mute();
+                self.hide(cx);
+            }
+            ItemAction::OpenSettings => {
+                self.view_mode = ViewMode::Settings;
+                self.error_message = None;
+                cx.notify();
+            }
+            ItemAction::OpenConfig => {
+                if let Some(path) = config_path() {
+                    match launch_target(&path.to_string_lossy()) {
+                        Ok(()) => self.hide(cx),
+                        Err(err) => {
+                            self.error_message = Some(err);
+                            cx.notify();
+                        }
+                    }
+                }
+            }
+            ItemAction::ReloadApps => {
+                self.reload_apps(cx);
+            }
+            ItemAction::Quit => {
+                cleanup_tray();
+                cx.quit();
+            }
+        }
+    }
+
+    fn handle_key_down(
+        &mut self,
+        event: &KeyDownEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let key = event.keystroke.key.as_str();
+        let mods = event.keystroke.modifiers;
+        self.error_message = None;
+        self.cursor_visible = true;
+
+        if mods.control && !mods.alt && !mods.platform && key.eq_ignore_ascii_case("q") {
+            cleanup_tray();
+            cx.quit();
+            return;
+        }
+
+        if self.view_mode == ViewMode::Settings {
+            if key == "escape" {
+                self.view_mode = ViewMode::Launcher;
+                self.input.clear();
+                self.recompute_matches();
+                cx.notify();
+            }
+            return;
+        }
+
+        if mods.control && !mods.alt && !mods.platform {
+            match key.to_ascii_lowercase().as_str() {
+                "a" => {
+                    self.input.select_all();
+                    cx.notify();
+                    return;
+                }
+                "c" => {
+                    if let Some(selected) = self.input.selected_text() {
+                        let _ = copy_to_clipboard(selected);
+                    }
+                    return;
+                }
+                "x" => {
+                    if let Some(selected) = self.input.selected_text().map(str::to_owned) {
+                        let _ = copy_to_clipboard(&selected);
+                        if self.input.backspace() {
+                            self.recompute_matches();
+                        }
+                        cx.notify();
+                    }
+                    return;
+                }
+                "v" => {
+                    if let Some(pasted) = read_from_clipboard() {
+                        let clean: String = pasted
+                            .chars()
+                            .map(|c| if c == '\r' || c == '\n' { ' ' } else { c })
+                            .filter(|c| !c.is_control())
+                            .collect();
+                        if self.input.insert_str(&clean) {
+                            self.recompute_matches();
+                            cx.notify();
+                        }
+                    }
+                    return;
+                }
+                "backspace" => {
+                    if self.input.backspace_word() {
+                        self.recompute_matches();
+                        cx.notify();
+                    }
+                    return;
+                }
+                _ => {}
+            }
+        }
+
+        let visible_rows = self.visible_rows();
+        match key {
+            "escape" => {
+                self.hide(cx);
+                return;
+            }
+            "backspace" => {
+                if self.input.backspace() {
+                    self.recompute_matches();
+                }
+            }
+            "delete" => {
+                if self.input.delete() {
+                    self.recompute_matches();
+                }
+            }
+            "left" => self.input.move_left(mods.shift),
+            "right" => self.input.move_right(mods.shift),
+            "home" => self.input.move_home(mods.shift),
+            "end" => self.input.move_end(mods.shift),
+            "space" if !mods.control && !mods.alt && !mods.platform => {
+                if self.input.insert_str(" ") {
+                    self.recompute_matches();
+                }
+            }
+            "up" => {
+                self.selected_index = self.selected_index.saturating_sub(1);
+                if self.selected_index < self.scroll_offset {
+                    self.scroll_offset = self.selected_index;
+                }
+            }
+            "down" => {
+                let total = self.matches.len();
+                if total > 0 && self.selected_index + 1 < total {
+                    self.selected_index += 1;
+                    if self.selected_index >= self.scroll_offset + visible_rows {
+                        self.scroll_offset = self.selected_index + 1 - visible_rows;
+                    }
+                }
+            }
+            "enter" | "return" => {
+                self.execute_index(self.selected_index, cx);
+                return;
+            }
+            _ => {
+                if !mods.control
+                    && !mods.alt
+                    && !mods.platform
+                    && let Some(ch) = &event.keystroke.key_char
+                    && !ch.chars().any(char::is_control)
+                {
+                    if self.input.insert_str(ch) {
+                        self.recompute_matches();
+                    }
+                }
+            }
+        }
+
+        cx.notify();
+    }
+
+    fn render_result_row(
+        &self,
+        idx: usize,
+        entry: &ResolvedEntry,
+        is_selected: bool,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let p = self.palette();
+        let item = &entry.item;
+        let icon_el = render_row_icon(item, self.icons.get(&item.id), p);
+
+        div()
+            .id(("result-row", idx))
+            .cursor_pointer()
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.execute_index(idx, cx);
+            }))
+            .flex()
+            .flex_shrink_0()
+            .h(px(ROW_HEIGHT))
+            .items_center()
+            .justify_between()
+            .gap_3()
+            .px_3()
+            .rounded_md()
+            .border_l_2()
+            .border_color(if is_selected {
+                rgb(p.accent)
+            } else {
+                rgb(p.surface)
+            })
+            .bg(if is_selected {
+                rgb(p.elevated)
+            } else {
+                rgb(p.surface)
+            })
+            .hover(move |style| {
+                if is_selected {
+                    style
+                } else {
+                    style.bg(rgb(p.hover))
+                }
+            })
+            .child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .items_center()
+                    .gap_2p5()
+                    .child(icon_el)
+                    .child(render_highlighted_title(
+                        &item.title,
+                        &entry.matched_indices,
+                        p.accent,
+                    )),
+            )
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .text_xs()
+                    .text_color(rgb(0x71717a))
+                    .child(item.subtitle.clone()),
+            )
+    }
+
+    fn render_currency_panel(
+        &self,
+        query: &str,
+        cards: &[(String, String, String)],
+        selected_index: usize,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let p = self.palette();
+        let header_label = query.trim().to_uppercase();
+        let card_elements = cards
+            .iter()
+            .enumerate()
+            .map(|(idx, (name, amount, rate_note))| {
+                let is_selected = idx == selected_index;
+                let accent = match idx {
+                    0 => rgb(0x34d399), // Oficial
+                    1 => rgb(0x38bdf8), // Blue
+                    _ => rgb(0xc084fc), // Cripto
+                };
+
+                div()
+                    .id(("fx-card", idx))
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.execute_index(idx, cx);
+                    }))
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_w_0()
+                    .justify_between()
+                    .p_3()
+                    .rounded_lg()
+                    .bg(if is_selected {
+                        rgb(p.elevated)
+                    } else {
+                        rgb(p.hover)
+                    })
+                    .hover(move |style| {
+                        if is_selected {
+                            style
+                        } else {
+                            style.bg(rgb(p.elevated))
+                        }
+                    })
+                    .border_1()
+                    .border_color(if is_selected {
+                        accent
+                    } else {
+                        rgb(p.subtle_border)
+                    })
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(accent)
+                                    .child(name.clone()),
+                            )
+                            .child(div().text_xs().text_color(rgb(0x71717a)).child(if is_selected {
+                                "↵ Copy"
+                            } else {
+                                "Venta"
+                            })),
+                    )
+                    .child(
+                        div()
+                            .overflow_hidden()
+                            .text_lg()
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(rgb(0xf4f4f5))
+                            .child(amount.clone()),
+                    )
+                    .child(
+                        div()
+                            .overflow_hidden()
+                            .text_xs()
+                            .text_color(rgb(0x71717a))
+                            .child(rate_note.clone()),
+                    )
+            });
+
+        div()
+            .flex()
+            .flex_col()
+            .flex_shrink_0()
+            .h(px(CURRENCY_PANEL_HEIGHT))
+            .w_full()
+            .gap_2()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .px_1()
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(0xa1a1aa))
+                            .child(format!("ARGENTINA USD · {header_label}")),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(0x71717a))
+                            .child("dolarapi.com · Venta / Compra"),
+                    ),
+            )
+            .child(div().flex().flex_1().gap_2().children(card_elements))
+    }
+
+    fn render_calculator_card(
+        &self,
+        expression: &str,
+        result: &str,
+        is_selected: bool,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let p = self.palette();
+        div()
+            .id("calc-hero-card")
+            .cursor_pointer()
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.execute_index(0, cx);
+            }))
+            .flex()
+            .flex_shrink_0()
+            .h(px(CALC_CARD_HEIGHT))
+            .w_full()
+            .items_center()
+            .justify_between()
+            .px_5()
+            .rounded_lg()
+            .bg(if is_selected {
+                rgb(p.elevated)
+            } else {
+                rgb(p.hover)
+            })
+            .hover(move |style| {
+                if is_selected {
+                    style
+                } else {
+                    style.bg(rgb(p.elevated))
+                }
+            })
+            .border_1()
+            .border_color(if is_selected {
+                rgb(p.accent)
+            } else {
+                rgb(p.subtle_border)
+            })
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .gap_1()
+                    .child(
+                        div()
+                            .text_xl()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(rgb(0xe4e4e7))
+                            .child(expression.to_owned()),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(0x71717a))
+                            .child("Expression"),
+                    ),
+            )
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .text_xl()
+                    .text_color(rgb(0x52525b))
+                    .child("→"),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_shrink_0()
+                    .items_end()
+                    .gap_1()
+                    .child(
+                        div()
+                            .text_2xl()
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(rgb(p.accent))
+                            .child(result.to_owned()),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(0x71717a))
+                            .child("Enter to copy"),
+                    ),
+            )
+    }
+
+    fn render_settings_view(&self, cx: &mut Context<Self>) -> Div {
+        let p = self.palette();
+        let body_h = list_height(self.config.size);
+
+        let theme_cards = ThemePreset::ALL.into_iter().enumerate().map(|(idx, preset)| {
+            let swatch = ThemePalette::from_preset(preset);
+            let active = self.config.theme == preset;
+            div()
+                .id(("theme-btn", idx))
+                .cursor_pointer()
+                .on_click(cx.listener(move |this, _, _, cx| this.set_theme(preset, cx)))
+                .flex()
+                .flex_1()
+                .items_center()
+                .gap_2()
+                .px_3()
+                .py_2()
+                .rounded_lg()
+                .bg(rgb(swatch.surface))
+                .border_1()
+                .border_color(if active {
+                    rgb(swatch.accent)
+                } else {
+                    rgb(swatch.subtle_border)
+                })
+                .child(div().size(px(12.0)).rounded_full().bg(rgb(swatch.accent)))
+                .child(
+                    div()
+                        .text_xs()
+                        .font_weight(if active {
+                            FontWeight::SEMIBOLD
+                        } else {
+                            FontWeight::NORMAL
+                        })
+                        .text_color(rgb(0xf4f4f5))
+                        .child(preset.label()),
+                )
+        });
+
+        let size_buttons = SizePreset::ALL.into_iter().enumerate().map(|(idx, preset)| {
+            let active = self.config.size == preset;
+            div()
+                .id(("size-btn", idx))
+                .cursor_pointer()
+                .on_click(cx.listener(move |this, _, _, cx| this.set_size(preset, cx)))
+                .flex()
+                .flex_1()
+                .items_center()
+                .justify_between()
+                .px_3()
+                .py_2()
+                .rounded_lg()
+                .bg(if active {
+                    rgb(p.elevated)
+                } else {
+                    rgb(p.hover)
+                })
+                .border_1()
+                .border_color(if active {
+                    rgb(p.accent)
+                } else {
+                    rgb(p.subtle_border)
+                })
+                .child(
+                    div()
+                        .text_xs()
+                        .font_weight(if active {
+                            FontWeight::SEMIBOLD
+                        } else {
+                            FontWeight::NORMAL
+                        })
+                        .text_color(rgb(0xf4f4f5))
+                        .child(preset.label()),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(rgb(0x71717a))
+                        .child(format!("{}px", preset.width() as i32)),
+                )
+        });
+
+        let startup_on = self.config.launch_at_login;
+
+        div()
+            .flex()
+            .flex_col()
+            .size_full()
+            .bg(rgb(p.surface))
+            .border_1()
+            .border_color(rgb(p.inner_border))
+            .rounded(px(INNER_RADIUS))
+            .p(px(OUTER_PADDING))
+            .gap(px(SECTION_GAP))
+            .child(
+                div()
+                    .flex()
+                    .flex_shrink_0()
+                    .h(px(HEADER_HEIGHT))
+                    .items_center()
+                    .justify_between()
+                    .px_3()
+                    .rounded(px(10.0))
+                    .bg(rgb(p.elevated))
+                    .border_1()
+                    .border_color(rgb(p.subtle_border))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .id("settings-back-btn")
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.view_mode = ViewMode::Launcher;
+                                        this.input.clear();
+                                        this.recompute_matches();
+                                        cx.notify();
+                                    }))
+                                    .px_2()
+                                    .py_0p5()
+                                    .rounded_md()
+                                    .bg(rgb(p.hover))
+                                    .text_xs()
+                                    .text_color(rgb(p.accent))
+                                    .child("← Back"),
+                            )
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(0xf4f4f5))
+                                    .child("Cuty Settings"),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id("open-toml-btn")
+                            .cursor_pointer()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                if let Some(path) = config_path() {
+                                    let _ = launch_target(&path.to_string_lossy());
+                                    this.hide(cx);
+                                }
+                            }))
+                            .text_xs()
+                            .text_color(rgb(0xa1a1aa))
+                            .child("Edit config.toml ↗"),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .h(px(body_h))
+                    .flex_shrink_0()
+                    .overflow_hidden()
+                    .gap_4()
+                    .px_1()
+                    .py_1()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1p5()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(0xa1a1aa))
+                                    .child("THEME"),
+                            )
+                            .child(div().flex().gap_2().children(theme_cards)),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1p5()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(0xa1a1aa))
+                                    .child("WINDOW SIZE"),
+                            )
+                            .child(div().flex().gap_2().children(size_buttons)),
+                    )
+                    .child(
+                        div()
+                            .id("startup-toggle")
+                            .cursor_pointer()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.toggle_launch_at_login(cx);
+                            }))
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .px_3()
+                            .py_2()
+                            .rounded_lg()
+                            .bg(rgb(p.hover))
+                            .border_1()
+                            .border_color(rgb(p.subtle_border))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .text_color(rgb(0xf4f4f5))
+                                            .child("Launch at Windows startup"),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(rgb(0x71717a))
+                                            .child(format!("Hotkey: {} (edit in config.toml)", self.config.hotkey)),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .px_2p5()
+                                    .py_1()
+                                    .rounded_md()
+                                    .bg(if startup_on {
+                                        rgb(p.accent)
+                                    } else {
+                                        rgb(p.elevated)
+                                    })
+                                    .text_xs()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(if startup_on {
+                                        rgb(0x09090b)
+                                    } else {
+                                        rgb(0xa1a1aa)
+                                    })
+                                    .child(if startup_on { "ON" } else { "OFF" }),
+                            ),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_shrink_0()
+                    .h(px(FOOTER_HEIGHT))
+                    .items_center()
+                    .justify_between()
+                    .pt_2()
+                    .border_t_1()
+                    .border_color(rgb(p.elevated))
+                    .text_xs()
+                    .text_color(rgb(0x71717a))
+                    .child("Changes are saved automatically to config.toml")
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(keycap("Esc", p))
+                            .child("Back"),
+                    ),
+            )
+    }
+}
+
+fn render_highlighted_title(title: &str, matched_indices: &[usize], accent: u32) -> Div {
+    let mut container = div().flex().min_w_0().overflow_hidden().items_center().text_sm();
+
+    if matched_indices.is_empty() {
+        return container.text_color(rgb(0xf4f4f5)).child(title.to_owned());
+    }
+
+    let mut current_run = String::new();
+    let mut current_is_match = false;
+    let mut match_pos = 0;
+
+    for (idx, ch) in title.chars().enumerate() {
+        let is_match = matched_indices.get(match_pos).copied() == Some(idx);
+        if is_match {
+            match_pos += 1;
+        }
+
+        if idx > 0 && is_match != current_is_match {
+            let segment = std::mem::take(&mut current_run);
+            container = container.child(style_title_segment(segment, current_is_match, accent));
+        }
+
+        current_is_match = is_match;
+        current_run.push(ch);
+    }
+
+    if !current_run.is_empty() {
+        container = container.child(style_title_segment(current_run, current_is_match, accent));
+    }
+
+    container
+}
+
+fn style_title_segment(text: String, is_match: bool, accent: u32) -> Div {
+    if is_match {
+        div()
+            .text_color(rgb(accent))
+            .font_weight(FontWeight::SEMIBOLD)
+            .child(text)
+    } else {
+        div().text_color(rgb(0xf4f4f5)).child(text)
+    }
+}
+
+fn caret(visible: bool, accent: u32) -> Div {
+    // Zero-width wrapper so moving the caret between letters never shifts surrounding text.
+    div()
+        .relative()
+        .w(px(0.0))
+        .h(px(18.0))
+        .child(
+            div()
+                .absolute()
+                .top_0()
+                .left(px(-1.0))
+                .w(px(2.0))
+                .h(px(18.0))
+                .rounded_sm()
+                .bg(if visible {
+                    rgb(accent)
+                } else {
+                    rgba(0x00000000)
+                }),
+        )
+}
+
+fn render_row_icon(
+    item: &LauncherItem,
+    icon_path: Option<&PathBuf>,
+    p: ThemePalette,
+) -> AnyElement {
+    if let Some(path) = icon_path {
+        return img(path.clone())
+            .size(px(20.0))
+            .rounded_sm()
+            .flex_shrink_0()
+            .into_any_element();
+    }
+
+    let badge = match &item.action {
+        ItemAction::CopyToClipboard(_) if item.id.starts_with("calc:") => "=".to_owned(),
+        ItemAction::CopyToClipboard(_) if item.id.starts_with("fx:") => "$".to_owned(),
+        ItemAction::CopyToClipboard(_) => "✦".to_owned(),
+        ItemAction::ToggleBluetooth => "ᛒ".to_owned(),
+        ItemAction::ToggleMute => "♪".to_owned(),
+        ItemAction::OpenUrl(_) => "G".to_owned(),
+        ItemAction::OpenSettings => "⚙".to_owned(),
+        ItemAction::OpenConfig | ItemAction::ReloadApps | ItemAction::Quit => "⌘".to_owned(),
+        ItemAction::Launch(_) => item
+            .title
+            .chars()
+            .next()
+            .map(|c| c.to_uppercase().to_string())
+            .unwrap_or_else(|| "·".to_owned()),
+    };
+
+    div()
+        .flex()
+        .flex_shrink_0()
+        .size(px(20.0))
+        .items_center()
+        .justify_center()
+        .rounded_sm()
+        .bg(rgb(p.elevated))
+        .text_xs()
+        .text_color(rgb(p.accent))
+        .child(badge)
+        .into_any_element()
+}
+
+fn enter_action_label(entry: Option<&ResolvedEntry>) -> &'static str {
+    let Some(entry) = entry else {
+        return "Open";
+    };
+    match entry.item.action {
+        ItemAction::Launch(_) | ItemAction::OpenSettings => "Open",
+        ItemAction::CopyToClipboard(_) => "Copy",
+        ItemAction::OpenUrl(_) => "Search",
+        ItemAction::ToggleBluetooth | ItemAction::ToggleMute => "Toggle",
+        ItemAction::OpenConfig | ItemAction::ReloadApps | ItemAction::Quit => "Run",
+    }
+}
+
+fn keycap(label: &'static str, p: ThemePalette) -> Div {
+    div()
+        .px_1p5()
+        .py_0p5()
+        .rounded_sm()
+        .bg(rgb(p.elevated))
+        .border_1()
+        .border_color(rgb(p.subtle_border))
+        .text_xs()
+        .text_color(rgb(0xd4d4d8))
+        .child(label)
+}
+
+impl Render for CutyLauncher {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = self.palette();
+
+        let inner_content = if self.view_mode == ViewMode::Settings {
+            self.render_settings_view(cx)
+        } else {
+            let visible_rows = self.visible_rows();
+            let list_h = list_height(self.config.size);
+            let total_matches = self.matches.len();
+
+            let selected_index = if total_matches == 0 {
+                0
+            } else {
+                self.selected_index.min(total_matches - 1)
+            };
+
+            let max_offset = total_matches.saturating_sub(visible_rows);
+            let scroll_offset = self.scroll_offset.min(max_offset);
+            let visible_end = (scroll_offset + visible_rows).min(total_matches);
+
+            let query_display = if self.input.is_empty() {
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .items_center()
+                    .child(caret(self.cursor_visible, p.accent))
+                    .child(
+                        div()
+                            .pl_0p5()
+                            .text_color(rgb(0x71717a))
+                            .child("Search apps, commands, or math..."),
+                    )
+            } else {
+                let nbsp = |s: &str| s.replace(' ', "\u{00A0}");
+                let full_visual = nbsp(self.input.text());
+                let (before, selected, _after) = self.input.render_parts();
+
+                let mut overlay = div().absolute().inset_0().flex().items_center();
+                if !before.is_empty() {
+                    overlay = overlay.child(div().text_color(rgba(0x00000000)).child(nbsp(before)));
+                }
+                if let Some(sel) = selected {
+                    overlay = overlay.child(
+                        div()
+                            .bg(rgba(p.selection_bg))
+                            .text_color(rgb(0xffffff))
+                            .rounded_sm()
+                            .child(nbsp(sel)),
+                    );
+                } else {
+                    overlay = overlay.child(caret(self.cursor_visible, p.accent));
+                }
+
+                div()
+                    .relative()
+                    .flex()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .items_center()
+                    .child(div().text_color(rgb(0xf4f4f5)).child(full_visual))
+                    .child(overlay)
+            };
+
+            let calc_hero = self.matches.first().and_then(|entry| {
+                if entry.item.id.starts_with("calc:") {
+                    if let ItemAction::CopyToClipboard(val) = &entry.item.action {
+                        return Some((self.input.text().trim().to_owned(), val.clone()));
+                    }
+                }
+                None
+            });
+
+            let currency_cards: Option<Vec<(String, String, String)>> = if self.matches.len() >= 3
+                && self.matches[0].item.id.starts_with("fx:")
+                && self.matches[1].item.id.starts_with("fx:")
+                && self.matches[2].item.id.starts_with("fx:")
+            {
+                Some(
+                    self.matches[..3]
+                        .iter()
+                        .map(|entry| {
+                            let name = entry
+                                .item
+                                .id
+                                .strip_prefix("fx:")
+                                .unwrap_or(&entry.item.title)
+                                .to_owned();
+                            let amount = entry
+                                .item
+                                .title
+                                .strip_prefix(&name)
+                                .map(str::trim)
+                                .unwrap_or(&entry.item.title)
+                                .to_owned();
+                            let rate_note = entry
+                                .item
+                                .subtitle
+                                .split('·')
+                                .next()
+                                .unwrap_or(&entry.item.subtitle)
+                                .trim()
+                                .to_owned();
+                            (name, amount, rate_note)
+                        })
+                        .collect(),
+                )
+            } else {
+                None
+            };
+
+            let results_list = if total_matches == 0 {
+                div()
+                    .flex()
+                    .h(px(list_h))
+                    .flex_shrink_0()
+                    .items_center()
+                    .justify_center()
+                    .text_sm()
+                    .text_color(rgb(0x71717a))
+                    .child("No matching results")
+            } else if let Some(cards) = currency_cards {
+                let extra_count = visible_rows.saturating_sub(4).max(2);
+                let extra_rows: Vec<_> = self
+                    .matches
+                    .iter()
+                    .enumerate()
+                    .skip(3)
+                    .take(extra_count)
+                    .map(|(idx, entry)| self.render_result_row(idx, entry, idx == selected_index, cx))
+                    .collect();
+
+                div()
+                    .flex()
+                    .flex_col()
+                    .h(px(list_h))
+                    .flex_shrink_0()
+                    .overflow_hidden()
+                    .gap(px(8.0))
+                    .child(self.render_currency_panel(
+                        self.input.text(),
+                        &cards,
+                        selected_index,
+                        cx,
+                    ))
+                    .child(div().flex().flex_col().gap(px(ROW_GAP)).children(extra_rows))
+            } else if let Some((expr, result)) = calc_hero {
+                let extra_count = visible_rows.saturating_sub(3).max(3);
+                let extra_rows: Vec<_> = self
+                    .matches
+                    .iter()
+                    .enumerate()
+                    .skip(1)
+                    .take(extra_count)
+                    .map(|(idx, entry)| self.render_result_row(idx, entry, idx == selected_index, cx))
+                    .collect();
+
+                div()
+                    .flex()
+                    .flex_col()
+                    .h(px(list_h))
+                    .flex_shrink_0()
+                    .overflow_hidden()
+                    .gap(px(8.0))
+                    .child(self.render_calculator_card(&expr, &result, selected_index == 0, cx))
+                    .child(div().flex().flex_col().gap(px(ROW_GAP)).children(extra_rows))
+            } else {
+                let rows: Vec<_> = self.matches[scroll_offset..visible_end]
+                    .iter()
+                    .enumerate()
+                    .map(|(offset, entry)| {
+                        let idx = scroll_offset + offset;
+                        self.render_result_row(idx, entry, idx == selected_index, cx)
+                    })
+                    .collect();
+
+                div()
+                    .flex()
+                    .flex_col()
+                    .h(px(list_h))
+                    .flex_shrink_0()
+                    .overflow_hidden()
+                    .gap(px(ROW_GAP))
+                    .children(rows)
+            };
+
+            let status_label = if total_matches == 0 {
+                "0 results".to_owned()
+            } else {
+                format!("{}/{} results", selected_index + 1, total_matches)
+            };
+            let enter_label = enter_action_label(self.matches.get(selected_index));
+
+            let footer = match &self.error_message {
+                Some(err) => div()
+                    .flex()
+                    .items_center()
+                    .text_xs()
+                    .text_color(rgb(0xf87171))
+                    .child(err.clone()),
+                None => div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .text_xs()
+                    .text_color(rgb(0x71717a))
+                    .child(status_label)
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(keycap("Alt+Space", p))
+                            .child("Toggle")
+                            .child(keycap("↵", p))
+                            .child(enter_label)
+                            .child(keycap("Esc", p))
+                            .child("Hide")
+                            .child(keycap("Ctrl+Q", p))
+                            .child("Quit"),
+                    ),
+            };
+
+            div()
+                .flex()
+                .flex_col()
+                .size_full()
+                .bg(rgb(p.surface))
+                .border_1()
+                .border_color(rgb(p.inner_border))
+                .rounded(px(INNER_RADIUS))
+                .p(px(OUTER_PADDING))
+                .gap(px(SECTION_GAP))
+                .child(
+                    div()
+                        .flex()
+                        .flex_shrink_0()
+                        .h(px(HEADER_HEIGHT))
+                        .items_center()
+                        .gap_2()
+                        .px_3()
+                        .rounded(px(10.0))
+                        .bg(rgb(p.elevated))
+                        .border_1()
+                        .border_color(rgb(p.subtle_border))
+                        .text_lg()
+                        .child(div().flex_shrink_0().text_color(rgb(p.accent)).child("›"))
+                        .child(query_display),
+                )
+                .child(results_list)
+                .child(
+                    div()
+                        .flex()
+                        .flex_shrink_0()
+                        .h(px(FOOTER_HEIGHT))
+                        .items_center()
+                        .pt_2()
+                        .border_t_1()
+                        .border_color(rgb(p.elevated))
+                        .child(div().w_full().child(footer)),
+                )
+        };
+
+        div()
+            .id("cuty-root")
+            .track_focus(&self.focus_handle)
+            .on_key_down(cx.listener(Self::handle_key_down))
+            .size_full()
+            .bg(rgb(p.outer_bg))
+            .border_1()
+            .border_color(rgb(p.outer_border))
+            .rounded(px(OUTER_RADIUS))
+            .p(px(BEZEL_INSET))
+            .child(inner_content)
+    }
+}
+
+fn main() {
+    let config = load_or_create_config();
+    let initial_size = config.size;
+
+    Application::new().run(move |cx: &mut App| {
+        let bounds = Bounds::centered(
+            None,
+            size(px(initial_size.width()), px(window_height(initial_size))),
+            cx,
+        );
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            titlebar: None,
+            kind: WindowKind::PopUp,
+            focus: true,
+            is_resizable: false,
+            is_movable: true,
+            window_background: WindowBackgroundAppearance::Transparent,
+            ..Default::default()
+        };
+
+        let cfg = config.clone();
+        cx.open_window(options, move |window, cx| {
+            cx.new(|cx| CutyLauncher::new(cfg, window, cx))
+        })
+        .expect("failed to open Cuty window");
+    });
+}

@@ -1,0 +1,21 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/cuty-core",
+    "crates/cuty-platform",
+    "crates/cuty-ui",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+panic = "abort"
+strip = true
