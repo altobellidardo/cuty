@@ -241,7 +241,8 @@ fn read_top_processes(limit: usize) -> Vec<ProcessInfo> {
         fn CloseHandle(h_object: isize) -> i32;
     }
 
-    let mut list = Vec::new();
+    let mut list: Vec<ProcessInfo> = Vec::with_capacity(limit + 1);
+    let mut min_top_ram: u64 = 0;
 
     // SAFETY: Standard Win32 Toolhelp32 process enumeration with strict handle cleanup.
     unsafe {
@@ -263,7 +264,7 @@ fn read_top_processes(limit: usize) -> Vec<ProcessInfo> {
                         pmc.cb = std::mem::size_of::<ProcessMemoryCounters>() as u32;
                         if K32GetProcessMemoryInfo(hproc, &raw mut pmc, pmc.cb) != 0 {
                             let ram_mb = (pmc.working_set_size / (1024 * 1024)) as u64;
-                            if ram_mb > 0 {
+                            if ram_mb > 0 && (list.len() < limit || ram_mb > min_top_ram) {
                                 let name_len = entry
                                     .sz_exe_file
                                     .iter()
@@ -271,6 +272,13 @@ fn read_top_processes(limit: usize) -> Vec<ProcessInfo> {
                                     .unwrap_or(entry.sz_exe_file.len());
                                 let name = String::from_utf16_lossy(&entry.sz_exe_file[..name_len]);
                                 list.push(ProcessInfo { pid, name, ram_mb });
+                                if list.len() > limit {
+                                    list.sort_unstable_by(|a, b| {
+                                        b.ram_mb.cmp(&a.ram_mb).then_with(|| a.name.cmp(&b.name))
+                                    });
+                                    list.truncate(limit);
+                                    min_top_ram = list.last().map_or(0, |p| p.ram_mb);
+                                }
                             }
                         }
                         let _ = CloseHandle(hproc);

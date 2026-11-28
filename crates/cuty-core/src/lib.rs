@@ -7,6 +7,7 @@ pub mod symbols;
 
 use std::cmp::Ordering;
 use std::collections::HashMap;
+use std::sync::OnceLock;
 
 use crate::currency::DollarRates;
 
@@ -252,9 +253,10 @@ pub struct MatchResult<'a> {
     pub matched_indices: Vec<usize>,
 }
 
-/// Built-in Cuty commands searchable directly alongside applications.
-fn builtin_commands() -> [LauncherItem; 11] {
-    [
+/// Built-in Cuty commands searchable directly alongside applications (cached once).
+fn builtin_commands() -> &'static [LauncherItem; 11] {
+    static COMMANDS: OnceLock<[LauncherItem; 11]> = OnceLock::new();
+    COMMANDS.get_or_init(|| [
         LauncherItem {
             id: "cmd:clipboard".into(),
             title: "Clipboard History".into(),
@@ -321,7 +323,7 @@ fn builtin_commands() -> [LauncherItem; 11] {
             subtitle: "Command".into(),
             action: ItemAction::Quit,
         },
-    ]
+    ])
 }
 
 /// Resolves any user query directly in one unified Raycast-style index:
@@ -389,30 +391,22 @@ pub fn resolve_query(
         });
     }
 
-    // 2. Unified scored ranking across apps, built-in commands, and symbols/emojis.
+    // 5. Unified single-pass scored ranking across apps, built-in commands, and symbols/emojis.
+    let query_chars: Vec<char> = trimmed.chars().flat_map(char::to_lowercase).collect();
     let commands = builtin_commands();
-    let mut ranked: Vec<(i32, ResolvedEntry)> = fuzzy_search(apps, trimmed, usage)
-        .into_iter()
-        .map(|m| {
-            (
-                m.score,
-                ResolvedEntry {
-                    item: m.item.clone(),
-                    matched_indices: m.matched_indices,
-                },
-            )
-        })
-        .collect();
+    let mut ranked: Vec<(i32, ResolvedEntry)> = Vec::with_capacity(16);
 
-    ranked.extend(fuzzy_search(&commands, trimmed, usage).into_iter().map(|m| {
-        (
-            m.score,
-            ResolvedEntry {
-                item: m.item.clone(),
-                matched_indices: m.matched_indices,
-            },
-        )
-    }));
+    for item in apps.iter().chain(commands.iter()) {
+        if let Some((score, matched_indices)) = score_match(&item.title, &query_chars) {
+            ranked.push((
+                score + usage_boost(usage.launch_count(&item.id)),
+                ResolvedEntry {
+                    item: item.clone(),
+                    matched_indices,
+                },
+            ));
+        }
+    }
 
     ranked.extend(
         symbols::search_symbols_scored(trimmed)

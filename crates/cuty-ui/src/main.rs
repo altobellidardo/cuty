@@ -233,7 +233,9 @@ impl CutyLauncher {
                     .timer(Duration::from_millis(530))
                     .await;
                 let Ok(()) = this.update(cx, |launcher, cx| {
-                    if launcher.is_visible && launcher.view_mode != ViewMode::Settings {
+                    if launcher.is_visible
+                        && matches!(launcher.view_mode, ViewMode::Launcher | ViewMode::Clipboard)
+                    {
                         launcher.cursor_visible = !launcher.cursor_visible;
                         cx.notify();
                     }

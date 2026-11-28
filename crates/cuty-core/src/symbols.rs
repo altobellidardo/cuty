@@ -141,7 +141,7 @@ pub fn search_symbols_scored(query: &str) -> Vec<(i32, LauncherItem)> {
             .keywords
             .split_whitespace()
             .any(|kw| kw.starts_with(&trimmed))
-            || entry.name.to_lowercase().starts_with(&trimmed)
+            || starts_with_ignore_case(entry.name, &trimmed)
         {
             60
         } else {
@@ -166,6 +166,17 @@ pub fn search_symbols_scored(query: &str) -> Vec<(i32, LauncherItem)> {
     }
 
     matches
+}
+
+/// Zero-allocation case-insensitive prefix check (assumes `prefix_lower` is already lowercase).
+fn starts_with_ignore_case(haystack: &str, prefix_lower: &str) -> bool {
+    let mut h_chars = haystack.chars().flat_map(char::to_lowercase);
+    for p in prefix_lower.chars() {
+        if h_chars.next() != Some(p) {
+            return false;
+        }
+    }
+    true
 }
 
 #[cfg(test)]
