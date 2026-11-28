@@ -40,6 +40,38 @@ const SYMBOLS: &[SymbolEntry] = &[
     SymbolEntry { glyph: "€", name: "Euro", keywords: "euro eur moneda", is_emoji: false },
     SymbolEntry { glyph: "£", name: "Pound", keywords: "pound libra gbp", is_emoji: false },
     SymbolEntry { glyph: "₿", name: "Bitcoin", keywords: "bitcoin btc crypto cripto", is_emoji: false },
+    // Greek letters
+    SymbolEntry { glyph: "α", name: "Alpha (Alfa)", keywords: "alpha alfa greek griega", is_emoji: false },
+    SymbolEntry { glyph: "β", name: "Beta", keywords: "beta greek griega", is_emoji: false },
+    SymbolEntry { glyph: "γ", name: "Gamma", keywords: "gamma gama greek griega", is_emoji: false },
+    SymbolEntry { glyph: "δ", name: "Delta (lowercase)", keywords: "delta greek griega", is_emoji: false },
+    SymbolEntry { glyph: "ε", name: "Epsilon", keywords: "epsilon greek griega", is_emoji: false },
+    SymbolEntry { glyph: "θ", name: "Theta", keywords: "theta teta angle angulo greek griega", is_emoji: false },
+    SymbolEntry { glyph: "φ", name: "Phi (Fi)", keywords: "phi fi golden greek griega", is_emoji: false },
+    SymbolEntry { glyph: "ψ", name: "Psi", keywords: "psi greek griega", is_emoji: false },
+    SymbolEntry { glyph: "ω", name: "Omega (lowercase)", keywords: "omega angular greek griega", is_emoji: false },
+    SymbolEntry { glyph: "σ", name: "Sigma (lowercase)", keywords: "sigma std dev greek griega", is_emoji: false },
+    SymbolEntry { glyph: "ρ", name: "Rho", keywords: "rho ro density densidad greek griega", is_emoji: false },
+    SymbolEntry { glyph: "η", name: "Eta", keywords: "eta efficiency eficiencia greek griega", is_emoji: false },
+    // Programming, logic & typography
+    SymbolEntry { glyph: "⇒", name: "Implies (Fat Arrow)", keywords: "implies implica fat arrow flecha", is_emoji: false },
+    SymbolEntry { glyph: "⇔", name: "If and Only If", keywords: "iff equiv si y solo si", is_emoji: false },
+    SymbolEntry { glyph: "≡", name: "Identical / Congruent", keywords: "identical identico triple equal mod", is_emoji: false },
+    SymbolEntry { glyph: "∈", name: "Element Of", keywords: "in element pertenece set conjunto", is_emoji: false },
+    SymbolEntry { glyph: "∉", name: "Not Element Of", keywords: "notin no pertenece set", is_emoji: false },
+    SymbolEntry { glyph: "∀", name: "For All", keywords: "forall para todo logic logica", is_emoji: false },
+    SymbolEntry { glyph: "∃", name: "Exists", keywords: "exists existe logic logica", is_emoji: false },
+    SymbolEntry { glyph: "¬", name: "Logical Not", keywords: "not negacion logic logica", is_emoji: false },
+    SymbolEntry { glyph: "∧", name: "Logical And", keywords: "and conjuncion logic logica", is_emoji: false },
+    SymbolEntry { glyph: "∨", name: "Logical Or", keywords: "or disyuncion logic logica", is_emoji: false },
+    SymbolEntry { glyph: "∅", name: "Empty Set / Null", keywords: "empty vacio null nil set", is_emoji: false },
+    SymbolEntry { glyph: "⊂", name: "Subset", keywords: "subset subconjunto set", is_emoji: false },
+    SymbolEntry { glyph: "∪", name: "Union", keywords: "union set conjunto", is_emoji: false },
+    SymbolEntry { glyph: "∩", name: "Intersection", keywords: "intersection interseccion set", is_emoji: false },
+    SymbolEntry { glyph: "•", name: "Bullet", keywords: "bullet punto dot lista", is_emoji: false },
+    SymbolEntry { glyph: "—", name: "Em Dash", keywords: "emdash dash guion largo raya", is_emoji: false },
+    SymbolEntry { glyph: "…", name: "Ellipsis", keywords: "ellipsis puntos suspensivos", is_emoji: false },
+    SymbolEntry { glyph: "§", name: "Section", keywords: "section seccion", is_emoji: false },
     // Emojis
     SymbolEntry { glyph: "🔥", name: "Fire", keywords: "fire fuego hot lit", is_emoji: true },
     SymbolEntry { glyph: "🚀", name: "Rocket", keywords: "rocket cohete launch deploy", is_emoji: true },
@@ -59,6 +91,28 @@ const SYMBOLS: &[SymbolEntry] = &[
     SymbolEntry { glyph: "✨", name: "Sparkles", keywords: "sparkles brillo magia stars", is_emoji: true },
     SymbolEntry { glyph: "📌", name: "Pushpin", keywords: "pin fijar", is_emoji: true },
     SymbolEntry { glyph: "🔒", name: "Locked", keywords: "lock candado security seguridad", is_emoji: true },
+    SymbolEntry { glyph: "🎯", name: "Direct Hit", keywords: "target objetivo goal meta", is_emoji: true },
+    SymbolEntry { glyph: "🧠", name: "Brain", keywords: "brain cerebro smart ia", is_emoji: true },
+    SymbolEntry { glyph: "⚙️", name: "Gear", keywords: "gear config settings engranaje", is_emoji: true },
+    SymbolEntry { glyph: "📦", name: "Package", keywords: "package paquete box build release", is_emoji: true },
+    SymbolEntry { glyph: "🔧", name: "Wrench", keywords: "wrench fix herramienta tool", is_emoji: true },
+    SymbolEntry { glyph: "📝", name: "Memo", keywords: "memo nota note docs escribir", is_emoji: true },
+    SymbolEntry { glyph: "🔍", name: "Magnifying Glass", keywords: "search buscar lupa find", is_emoji: true },
+    SymbolEntry { glyph: "⚠️", name: "Warning", keywords: "warning alerta cuidado warn", is_emoji: true },
+    SymbolEntry { glyph: "🚧", name: "Construction", keywords: "wip obra construccion", is_emoji: true },
+    SymbolEntry { glyph: "🧪", name: "Test Tube", keywords: "test prueba lab experimento", is_emoji: true },
+    SymbolEntry { glyph: "📊", name: "Bar Chart", keywords: "chart grafico stats metricas", is_emoji: true },
+    SymbolEntry { glyph: "⏱️", name: "Stopwatch", keywords: "timer reloj tiempo perf", is_emoji: true },
+    SymbolEntry { glyph: "🌍", name: "Globe", keywords: "globe mundo web earth", is_emoji: true },
+    SymbolEntry { glyph: "🔗", name: "Link", keywords: "link enlace url cadena", is_emoji: true },
+    SymbolEntry { glyph: "📋", name: "Clipboard", keywords: "clipboard portapapeles copiar", is_emoji: true },
+    SymbolEntry { glyph: "🎨", name: "Artist Palette", keywords: "palette color arte design", is_emoji: true },
+    SymbolEntry { glyph: "🙏", name: "Folded Hands", keywords: "thanks gracias please porfavor", is_emoji: true },
+    SymbolEntry { glyph: "👏", name: "Clapping Hands", keywords: "clap aplauso bravo", is_emoji: true },
+    SymbolEntry { glyph: "😎", name: "Smiling Face with Sunglasses", keywords: "cool lentes facha", is_emoji: true },
+    SymbolEntry { glyph: "🤯", name: "Exploding Head", keywords: "mindblown wow mente", is_emoji: true },
+    SymbolEntry { glyph: "😅", name: "Grinning Face with Sweat", keywords: "sweat uy nervios", is_emoji: true },
+    SymbolEntry { glyph: "☕", name: "Hot Beverage", keywords: "coffee cafe", is_emoji: true },
 ];
 
 /// Returns scored `(score, LauncherItem)` matches for direct symbol/emoji search.
@@ -125,6 +179,9 @@ mod tests {
         assert_eq!(search_symbols_scored("pi")[0].1.action, ItemAction::CopyToClipboard("π".into()));
         assert_eq!(search_symbols_scored("tao")[0].1.action, ItemAction::CopyToClipboard("τ".into()));
         assert_eq!(search_symbols_scored("rust")[0].1.action, ItemAction::CopyToClipboard("🦀".into()));
+        assert_eq!(search_symbols_scored("alfa")[0].1.action, ItemAction::CopyToClipboard("α".into()));
+        assert_eq!(search_symbols_scored("forall")[0].1.action, ItemAction::CopyToClipboard("∀".into()));
+        assert_eq!(search_symbols_scored("cafe")[0].1.action, ItemAction::CopyToClipboard("☕".into()));
     }
 
     #[test]
