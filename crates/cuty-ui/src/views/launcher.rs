@@ -1,4 +1,5 @@
-use cuty_core::ResolvedEntry;
+use cuty_core::{ItemAction, ResolvedEntry};
+use cuty_platform::BluetoothState;
 use gpui::*;
 
 use crate::components::{render_highlighted_title, render_row_icon};
@@ -17,18 +18,75 @@ impl CutyLauncher {
         let item = &entry.item;
         let icon_el = render_row_icon(item, self.icons.get(&item.id), p);
 
+        let subtitle_el: AnyElement = if item.action == ItemAction::ToggleBluetooth {
+            let (label, dot_color, bg_color, border_color, text_color) =
+                if self.bt_busy && self.bt_state.is_none() {
+                    ("Checking...", 0x71717a, p.elevated, p.subtle_border, 0xa1a1aa)
+                } else if self.bt_busy {
+                    (
+                        if self.bt_state == Some(BluetoothState::On) {
+                            "Turning off..."
+                        } else {
+                            "Turning on..."
+                        },
+                        p.accent,
+                        p.elevated,
+                        p.active_row_border,
+                        p.accent,
+                    )
+                } else {
+                    match self.bt_state {
+                        Some(BluetoothState::On) => {
+                            ("ON", 0x34d399, p.active_row_bg, p.active_row_border, 0x34d399)
+                        }
+                        Some(BluetoothState::Off) => {
+                            ("OFF", 0x71717a, p.elevated, p.subtle_border, 0xa1a1aa)
+                        }
+                        Some(BluetoothState::Unavailable) => {
+                            ("Unavailable", 0x52525b, p.elevated, p.subtle_border, 0x71717a)
+                        }
+                        None => ("System", 0x71717a, p.elevated, p.subtle_border, 0x71717a),
+                    }
+                };
+
+            div()
+                .flex()
+                .items_center()
+                .gap_1p5()
+                .px_2()
+                .py_0p5()
+                .rounded_full()
+                .bg(rgb(bg_color))
+                .border_1()
+                .border_color(rgb(border_color))
+                .child(div().size(px(6.0)).rounded_full().bg(rgb(dot_color)))
+                .child(
+                    div()
+                        .text_xs()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(text_color))
+                        .child(label),
+                )
+                .into_any_element()
+        } else {
+            div()
+                .text_xs()
+                .text_color(if is_selected {
+                    rgb(0xa1a1aa)
+                } else {
+                    rgb(0x63636e)
+                })
+                .child(item.subtitle.clone())
+                .into_any_element()
+        };
+
         let right_meta = if is_selected {
             div()
                 .flex()
                 .flex_shrink_0()
                 .items_center()
                 .gap_2()
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(rgb(0xa1a1aa))
-                        .child(item.subtitle.clone()),
-                )
+                .child(subtitle_el)
                 .child(
                     div()
                         .px_1p5()
@@ -46,9 +104,7 @@ impl CutyLauncher {
                 .flex()
                 .flex_shrink_0()
                 .items_center()
-                .text_xs()
-                .text_color(rgb(0x63636e))
-                .child(item.subtitle.clone())
+                .child(subtitle_el)
         };
 
         div()

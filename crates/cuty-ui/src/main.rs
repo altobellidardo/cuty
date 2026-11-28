@@ -16,12 +16,14 @@ use cuty_core::{
 };
 use cuty_platform::{
     BackgroundEvent, BluetoothState, cleanup_tray, config_path, configure_launcher_window,
-    copy_to_clipboard, discover_apps, hide_window, icons::load_or_extract_icons, launch_target,
-    load_clipboard_history, load_or_create_config, load_usage_stats, pick_screen_color_blocking,
+    copy_to_clipboard, discover_apps, get_bluetooth_state, hide_window,
+    icons::load_or_extract_icons, launch_target, load_clipboard_history, load_or_create_config,
+    load_usage_stats, pick_screen_color_blocking,
     qr::{DetectedQr, scan_screen_qr_codes},
     rates::{load_cached_rates, refresh_rates_if_stale},
     read_from_clipboard, resize_and_center_window, save_clipboard_history, save_config,
-    save_usage_stats, show_window, start_background_controller, sync_launch_at_login,
+    save_usage_stats, set_bluetooth_state, show_window, start_background_controller,
+    sync_launch_at_login,
     sysmon::{CpuSample, SystemSnapshot, kill_process, sample_system},
     toggle_mute, trim_process_memory, update_global_hotkey,
 };
@@ -32,7 +34,6 @@ use crate::theme::*;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ViewMode {
     Launcher,
-    Bluetooth,
     Clipboard,
     SystemMonitor,
     ColorResult,
@@ -338,6 +339,8 @@ impl CutyLauncher {
         self._sysmon_task = None;
         self.qr_results = Vec::new();
         self.sysmon.top_processes = Vec::new();
+        self.bt_state = None;
+        self.bt_busy = false;
         if let Some(hwnd) = self.hwnd {
             hide_window(hwnd);
         }
@@ -480,6 +483,68 @@ impl CutyLauncher {
         .detach();
     }
 
+    fn maybe_refresh_bluetooth(&mut self, cx: &mut Context<Self>) {
+        if self.bt_state.is_some()
+            || self.bt_busy
+            || !self
+                .matches
+                .iter()
+                .any(|e| e.item.action == ItemAction::ToggleBluetooth)
+        {
+            return;
+        }
+        self.bt_busy = true;
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { get_bluetooth_state() })
+                .await;
+            let _ = this.update(cx, |launcher, cx| {
+                launcher.bt_busy = false;
+                if let Ok(state) = result {
+                    launcher.bt_state = Some(state);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn toggle_bluetooth_inline(&mut self, cx: &mut Context<Self>) {
+        if self.bt_busy {
+            return;
+        }
+        self.bt_busy = true;
+        self.error_message = None;
+        let known = self.bt_state;
+        cx.notify();
+
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move {
+                    let current = match known {
+                        Some(state) => state,
+                        None => get_bluetooth_state()?,
+                    };
+                    if current == BluetoothState::Unavailable {
+                        return Ok(BluetoothState::Unavailable);
+                    }
+                    set_bluetooth_state(current != BluetoothState::On)
+                })
+                .await;
+            let _ = this.update(cx, |launcher, cx| {
+                launcher.bt_busy = false;
+                match result {
+                    Ok(new_state) => launcher.bt_state = Some(new_state),
+                    Err(err) => launcher.error_message = Some(err),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     fn execute_index(&mut self, index: usize, cx: &mut Context<Self>) {
         let Some(entry) = self.matches.get(index).cloned() else {
             return;
@@ -519,7 +584,7 @@ impl CutyLauncher {
                 }
             },
             ItemAction::ToggleBluetooth => {
-                self.open_bluetooth_view(cx);
+                self.toggle_bluetooth_inline(cx);
             }
             ItemAction::ToggleMute => {
                 toggle_mute();
@@ -599,29 +664,6 @@ impl CutyLauncher {
                 self.input.clear();
                 self.recompute_matches();
                 cx.notify();
-            }
-            return;
-        }
-
-        if self.view_mode == ViewMode::Bluetooth {
-            match key {
-                "escape" | "backspace" => {
-                    self.view_mode = ViewMode::Launcher;
-                    self.input.clear();
-                    self.recompute_matches();
-                    self.start_blink_task(cx);
-                    cx.notify();
-                }
-                "enter" | "return" | "space" => {
-                    self.toggle_bluetooth_state(cx);
-                }
-                k if k.eq_ignore_ascii_case("r") => {
-                    if !self.bt_busy {
-                        self.refresh_bluetooth_state(cx);
-                        cx.notify();
-                    }
-                }
-                _ => {}
             }
             return;
         }
@@ -872,8 +914,6 @@ impl Render for CutyLauncher {
 
         let inner_content = if self.view_mode == ViewMode::Settings {
             self.render_settings_view(cx)
-        } else if self.view_mode == ViewMode::Bluetooth {
-            self.render_bluetooth_view(cx)
         } else if self.view_mode == ViewMode::Clipboard {
             self.render_clipboard_view(cx)
         } else if self.view_mode == ViewMode::SystemMonitor {
@@ -883,6 +923,7 @@ impl Render for CutyLauncher {
         } else if self.view_mode == ViewMode::QrResult {
             self.render_qr_result_view(cx)
         } else {
+            self.maybe_refresh_bluetooth(cx);
             let visible_rows = self.visible_rows();
             let list_h = list_height(self.config.size);
             let total_matches = self.matches.len();
