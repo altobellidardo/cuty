@@ -20,6 +20,7 @@ pub enum ItemAction {
     ToggleMute,
     PickScreenColor,
     ScanScreenQr,
+    CaptureScreenshot,
     OpenSystemMonitor,
     OpenClipboard,
     OpenSettings,
@@ -252,7 +253,7 @@ pub struct MatchResult<'a> {
 }
 
 /// Built-in Cuty commands searchable directly alongside applications.
-fn builtin_commands() -> [LauncherItem; 10] {
+fn builtin_commands() -> [LauncherItem; 11] {
     [
         LauncherItem {
             id: "cmd:clipboard".into(),
@@ -271,6 +272,12 @@ fn builtin_commands() -> [LauncherItem; 10] {
             title: "Scan Screen QR Code".into(),
             subtitle: "Decode QR codes visible on screen".into(),
             action: ItemAction::ScanScreenQr,
+        },
+        LauncherItem {
+            id: "cmd:screenshot".into(),
+            title: "Screenshot to Clipboard".into(),
+            subtitle: "Capture screen · Copy image".into(),
+            action: ItemAction::CaptureScreenshot,
         },
         LauncherItem {
             id: "cmd:sysmon".into(),
@@ -769,6 +776,8 @@ mod tests {
 
         let bt = resolve_query(&items, "bluetooth", &empty, None);
         assert_eq!(bt[0].item.action, ItemAction::ToggleBluetooth);
+        let shot = resolve_query(&items, "shot", &empty, None);
+        assert_eq!(shot[0].item.action, ItemAction::CaptureScreenshot);
 
         let mute = resolve_query(&items, "mute", &empty, None);
         assert_eq!(mute[0].item.action, ItemAction::ToggleMute);

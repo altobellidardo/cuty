@@ -15,8 +15,8 @@ use cuty_core::{
     resolve_query,
 };
 use cuty_platform::{
-    BackgroundEvent, BluetoothState, cleanup_tray, config_path, configure_launcher_window,
-    copy_to_clipboard, discover_apps, get_bluetooth_state, hide_window,
+    BackgroundEvent, BluetoothState, capture_screen_to_clipboard, cleanup_tray, config_path,
+    configure_launcher_window, copy_to_clipboard, discover_apps, get_bluetooth_state, hide_window,
     icons::load_or_extract_icons, launch_target, load_clipboard_history, load_or_create_config,
     load_usage_stats, pick_screen_color_blocking,
     qr::{DetectedQr, scan_screen_qr_codes},
@@ -595,6 +595,19 @@ impl CutyLauncher {
             }
             ItemAction::ScanScreenQr => {
                 self.start_qr_scan(cx);
+            }
+            ItemAction::CaptureScreenshot => {
+                self.hide(cx);
+                cx.spawn(async move |_, cx| {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(160))
+                        .await;
+                    let _ = cx
+                        .background_executor()
+                        .spawn(async move { capture_screen_to_clipboard() })
+                        .await;
+                })
+                .detach();
             }
             ItemAction::OpenSystemMonitor => {
                 self.view_mode = ViewMode::SystemMonitor;

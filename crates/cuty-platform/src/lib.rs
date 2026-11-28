@@ -1401,6 +1401,114 @@ pub fn cleanup_tray() {
     }
 }
 
+/// Captures the full Windows virtual screen via `BitBlt` and places it on the clipboard as `CF_BITMAP`.
+pub fn capture_screen_to_clipboard() -> Result<(i32, i32), String> {
+    #[cfg(target_os = "windows")]
+    {
+        use std::ffi::c_void;
+
+        const SM_XVIRTUALSCREEN: i32 = 76;
+        const SM_YVIRTUALSCREEN: i32 = 77;
+        const SM_CXVIRTUALSCREEN: i32 = 78;
+        const SM_CYVIRTUALSCREEN: i32 = 79;
+        const SRCCOPY: u32 = 0x00CC_0020;
+        const CF_BITMAP: u32 = 2;
+
+        #[link(name = "user32")]
+        unsafe extern "system" {
+            fn GetSystemMetrics(n_index: i32) -> i32;
+            fn GetDC(hwnd: isize) -> isize;
+            fn ReleaseDC(hwnd: isize, hdc: isize) -> i32;
+            fn OpenClipboard(hwnd_new_owner: isize) -> i32;
+            fn EmptyClipboard() -> i32;
+            fn SetClipboardData(u_format: u32, h_mem: *mut c_void) -> *mut c_void;
+            fn CloseClipboard() -> i32;
+        }
+
+        #[link(name = "gdi32")]
+        unsafe extern "system" {
+            fn CreateCompatibleDC(hdc: isize) -> isize;
+            fn DeleteDC(hdc: isize) -> i32;
+            fn CreateCompatibleBitmap(hdc: isize, cx: i32, cy: i32) -> isize;
+            fn SelectObject(hdc: isize, h: isize) -> isize;
+            fn DeleteObject(ho: isize) -> i32;
+            fn BitBlt(
+                hdc: isize,
+                x: i32,
+                y: i32,
+                cx: i32,
+                cy: i32,
+                hdc_src: isize,
+                x1: i32,
+                y1: i32,
+                rop: u32,
+            ) -> i32;
+        }
+
+        // SAFETY: Standard Win32 screen BitBlt into a compatible bitmap transferred to clipboard.
+        // Once `SetClipboardData` succeeds, Windows owns `hbmp` and we must NOT delete it.
+        unsafe {
+            let vx = GetSystemMetrics(SM_XVIRTUALSCREEN);
+            let vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
+            let vw = GetSystemMetrics(SM_CXVIRTUALSCREEN);
+            let vh = GetSystemMetrics(SM_CYVIRTUALSCREEN);
+            if vw <= 0 || vh <= 0 {
+                return Err("Invalid virtual screen dimensions".to_owned());
+            }
+
+            let screen_dc = GetDC(0);
+            if screen_dc == 0 {
+                return Err("GetDC(0) failed".to_owned());
+            }
+
+            let mem_dc = CreateCompatibleDC(screen_dc);
+            if mem_dc == 0 {
+                let _ = ReleaseDC(0, screen_dc);
+                return Err("CreateCompatibleDC failed".to_owned());
+            }
+
+            let hbmp = CreateCompatibleBitmap(screen_dc, vw, vh);
+            if hbmp == 0 {
+                let _ = DeleteDC(mem_dc);
+                let _ = ReleaseDC(0, screen_dc);
+                return Err("CreateCompatibleBitmap failed".to_owned());
+            }
+
+            let old_obj = SelectObject(mem_dc, hbmp);
+            let blt_ok = BitBlt(mem_dc, 0, 0, vw, vh, screen_dc, vx, vy, SRCCOPY) != 0;
+            let _ = SelectObject(mem_dc, old_obj);
+            let _ = DeleteDC(mem_dc);
+            let _ = ReleaseDC(0, screen_dc);
+
+            if !blt_ok {
+                let _ = DeleteObject(hbmp);
+                return Err("BitBlt screen capture failed".to_owned());
+            }
+
+            if OpenClipboard(0) == 0 {
+                let _ = DeleteObject(hbmp);
+                return Err("Failed to open Windows clipboard".to_owned());
+            }
+
+            let _ = EmptyClipboard();
+            let transferred = !SetClipboardData(CF_BITMAP, hbmp as *mut c_void).is_null();
+            let _ = CloseClipboard();
+
+            if transferred {
+                Ok((vw, vh))
+            } else {
+                let _ = DeleteObject(hbmp);
+                Err("SetClipboardData(CF_BITMAP) failed".to_owned())
+            }
+        }
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        Err("Screen capture is only supported on Windows".to_owned())
+    }
+}
+
 /// Copies UTF-8 text to the Windows clipboard via `CF_UNICODETEXT` (zero extra crates).
 pub fn copy_to_clipboard(text: &str) -> Result<(), String> {
     #[cfg(target_os = "windows")]
