@@ -16,12 +16,6 @@ impl CutyLauncher {
         cx: &mut Context<Self>,
     ) {
         let visible_rows = self.visible_rows();
-        let hits: Vec<(usize, String)> = self
-            .clipboard
-            .search(self.input.text())
-            .into_iter()
-            .map(|(i, s)| (i, s.to_owned()))
-            .collect();
 
         if mods.control && !mods.alt && !mods.platform {
             match key.to_ascii_lowercase().as_str() {
@@ -58,11 +52,16 @@ impl CutyLauncher {
                 }
             }
             "delete" => {
-                if let Some((orig_idx, _)) = hits.get(self.selected_index)
-                    && self.clipboard.remove(*orig_idx)
+                let target = {
+                    let hits = self.clipboard.search(self.input.text());
+                    hits.get(self.selected_index)
+                        .map(|(orig_idx, _)| (*orig_idx, hits.len()))
+                };
+                if let Some((orig_idx, old_len)) = target
+                    && self.clipboard.remove(orig_idx)
                 {
                     save_clipboard_history(&self.clipboard);
-                    let new_len = hits.len().saturating_sub(1);
+                    let new_len = old_len.saturating_sub(1);
                     if new_len > 0 && self.selected_index >= new_len {
                         self.selected_index = new_len - 1;
                     }
@@ -85,7 +84,7 @@ impl CutyLauncher {
                 }
             }
             "down" => {
-                let total = hits.len();
+                let total = self.clipboard.search(self.input.text()).len();
                 if total > 0 && self.selected_index + 1 < total {
                     self.selected_index += 1;
                     if self.selected_index >= self.scroll_offset + visible_rows {
@@ -94,11 +93,14 @@ impl CutyLauncher {
                 }
             }
             "enter" | "return" => {
-                if let Some((_, text)) = hits.get(self.selected_index) {
-                    if copy_to_clipboard(text).is_ok() {
-                        self.hide(cx);
-                        return;
-                    }
+                let copied = self
+                    .clipboard
+                    .search(self.input.text())
+                    .get(self.selected_index)
+                    .is_some_and(|(_, text)| copy_to_clipboard(text).is_ok());
+                if copied {
+                    self.hide(cx);
+                    return;
                 }
             }
             _ => {
@@ -125,12 +127,7 @@ impl CutyLauncher {
         let visible_rows = self.visible_rows();
         let list_h = list_height(self.config.size);
 
-        let hits: Vec<(usize, String)> = self
-            .clipboard
-            .search(self.input.text())
-            .into_iter()
-            .map(|(i, s)| (i, s.to_owned()))
-            .collect();
+        let hits = self.clipboard.search(self.input.text());
         let total = hits.len();
 
         let selected_index = if total == 0 {
@@ -202,18 +199,19 @@ impl CutyLauncher {
             let rows: Vec<_> = hits[scroll_offset..visible_end]
                 .iter()
                 .enumerate()
-                .map(|(offset, (_, text))| {
+                .map(|(offset, &(orig_idx, text))| {
                     let idx = scroll_offset + offset;
                     let is_selected = idx == selected_index;
                     let preview = ClipboardHistory::preview(text);
                     let char_meta = format!("{} chars", text.chars().count());
-                    let text_to_copy = text.clone();
 
                     div()
                         .id(("clip-row", idx))
                         .cursor_pointer()
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            if copy_to_clipboard(&text_to_copy).is_ok() {
+                            if let Some(entry) = this.clipboard.entries().get(orig_idx)
+                                && copy_to_clipboard(entry).is_ok()
+                            {
                                 this.hide(cx);
                             }
                         }))
