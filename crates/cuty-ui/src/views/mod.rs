@@ -1,3 +1,4 @@
+mod bluetooth;
 mod clipboard;
 mod color;
 mod launcher;

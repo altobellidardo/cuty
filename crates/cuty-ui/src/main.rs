@@ -15,15 +15,15 @@ use cuty_core::{
     resolve_query,
 };
 use cuty_platform::{
-    BackgroundEvent, cleanup_tray, config_path, configure_launcher_window, copy_to_clipboard,
-    discover_apps, hide_window, icons::load_or_extract_icons, launch_target,
+    BackgroundEvent, BluetoothState, cleanup_tray, config_path, configure_launcher_window,
+    copy_to_clipboard, discover_apps, hide_window, icons::load_or_extract_icons, launch_target,
     load_clipboard_history, load_or_create_config, load_usage_stats, pick_screen_color_blocking,
     qr::{DetectedQr, scan_screen_qr_codes},
     rates::{load_cached_rates, refresh_rates_if_stale},
     read_from_clipboard, resize_and_center_window, save_clipboard_history, save_config,
     save_usage_stats, show_window, start_background_controller, sync_launch_at_login,
     sysmon::{CpuSample, SystemSnapshot, kill_process, sample_system},
-    toggle_bluetooth_async, toggle_mute, trim_process_memory, update_global_hotkey,
+    toggle_mute, trim_process_memory, update_global_hotkey,
 };
 use gpui::*;
 use crate::components::{caret, enter_action_label, keycap};
@@ -32,6 +32,7 @@ use crate::theme::*;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ViewMode {
     Launcher,
+    Bluetooth,
     Clipboard,
     SystemMonitor,
     ColorResult,
@@ -56,6 +57,8 @@ struct CutyLauncher {
     prev_cpu: Option<CpuSample>,
     picked_color: Option<RgbColor>,
     qr_results: Vec<DetectedQr>,
+    bt_state: Option<BluetoothState>,
+    bt_busy: bool,
     usage: UsageStats,
     /// Cached resolved results: recomputed only when `input`, `items`, or `rates` change.
     matches: Vec<ResolvedEntry>,
@@ -203,6 +206,8 @@ impl CutyLauncher {
             prev_cpu: None,
             picked_color: None,
             qr_results: Vec::new(),
+            bt_state: None,
+            bt_busy: false,
             usage,
             matches: Vec::new(),
             selected_index: 0,
@@ -514,8 +519,7 @@ impl CutyLauncher {
                 }
             },
             ItemAction::ToggleBluetooth => {
-                toggle_bluetooth_async();
-                self.hide(cx);
+                self.open_bluetooth_view(cx);
             }
             ItemAction::ToggleMute => {
                 toggle_mute();
@@ -595,6 +599,29 @@ impl CutyLauncher {
                 self.input.clear();
                 self.recompute_matches();
                 cx.notify();
+            }
+            return;
+        }
+
+        if self.view_mode == ViewMode::Bluetooth {
+            match key {
+                "escape" | "backspace" => {
+                    self.view_mode = ViewMode::Launcher;
+                    self.input.clear();
+                    self.recompute_matches();
+                    self.start_blink_task(cx);
+                    cx.notify();
+                }
+                "enter" | "return" | "space" => {
+                    self.toggle_bluetooth_state(cx);
+                }
+                k if k.eq_ignore_ascii_case("r") => {
+                    if !self.bt_busy {
+                        self.refresh_bluetooth_state(cx);
+                        cx.notify();
+                    }
+                }
+                _ => {}
             }
             return;
         }
@@ -845,6 +872,8 @@ impl Render for CutyLauncher {
 
         let inner_content = if self.view_mode == ViewMode::Settings {
             self.render_settings_view(cx)
+        } else if self.view_mode == ViewMode::Bluetooth {
+            self.render_bluetooth_view(cx)
         } else if self.view_mode == ViewMode::Clipboard {
             self.render_clipboard_view(cx)
         } else if self.view_mode == ViewMode::SystemMonitor {
