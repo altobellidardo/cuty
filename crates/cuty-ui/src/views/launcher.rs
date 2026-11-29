@@ -2,7 +2,7 @@ use cuty_core::{ItemAction, ResolvedEntry};
 use cuty_platform::BluetoothState;
 use gpui::*;
 
-use crate::components::{render_highlighted_title, render_row_icon};
+use crate::components::{caret, enter_action_label, keycap, render_highlighted_title, render_row_icon};
 use crate::theme::*;
 use crate::CutyLauncher;
 
@@ -419,4 +419,284 @@ impl CutyLauncher {
             )
     }
 
+
+    pub(crate) fn render_launcher_view(&mut self, cx: &mut Context<Self>) -> Div {
+        let p = self.palette();
+            self.maybe_refresh_bluetooth(cx);
+            let visible_rows = self.visible_rows();
+            let list_h = list_height(self.config.size);
+            let total_matches = self.matches.len();
+
+            let selected_index = if total_matches == 0 {
+                0
+            } else {
+                self.selected_index.min(total_matches - 1)
+            };
+
+            let max_offset = total_matches.saturating_sub(visible_rows);
+            let scroll_offset = self.scroll_offset.min(max_offset);
+            let visible_end = (scroll_offset + visible_rows).min(total_matches);
+
+            let query_display = if self.input.is_empty() {
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .items_center()
+                    .child(caret(self.cursor_visible, p.accent))
+                    .child(
+                        div()
+                            .pl_0p5()
+                            .text_color(rgb(0x71717a))
+                            .child("Search apps, commands, or math..."),
+                    )
+            } else {
+                let nbsp = |s: &str| s.replace(' ', "\u{00A0}");
+                let full_visual = nbsp(self.input.text());
+                let (before, selected, _after) = self.input.render_parts();
+
+                let mut overlay = div().absolute().inset_0().flex().items_center();
+                if !before.is_empty() {
+                    overlay = overlay.child(div().text_color(rgba(0x00000000)).child(nbsp(before)));
+                }
+                if let Some(sel) = selected {
+                    overlay = overlay.child(
+                        div()
+                            .bg(rgba(p.selection_bg))
+                            .text_color(rgb(0xffffff))
+                            .rounded_sm()
+                            .child(nbsp(sel)),
+                    );
+                } else {
+                    overlay = overlay.child(caret(self.cursor_visible, p.accent));
+                }
+
+                div()
+                    .relative()
+                    .flex()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .items_center()
+                    .child(div().text_color(rgb(0xf4f4f5)).child(full_visual))
+                    .child(overlay)
+            };
+
+            let calc_hero = self.matches.first().and_then(|entry| {
+                if entry.item.id.starts_with("calc:") {
+                    if let ItemAction::CopyToClipboard(val) = &entry.item.action {
+                        return Some((self.input.text().trim().to_owned(), val.clone()));
+                    }
+                }
+                None
+            });
+
+            let currency_cards: Option<Vec<(String, String, String)>> = if self.matches.len() >= 3
+                && self.matches[0].item.id.starts_with("fx:")
+                && self.matches[1].item.id.starts_with("fx:")
+                && self.matches[2].item.id.starts_with("fx:")
+            {
+                Some(
+                    self.matches[..3]
+                        .iter()
+                        .map(|entry| {
+                            let name = entry
+                                .item
+                                .id
+                                .strip_prefix("fx:")
+                                .unwrap_or(&entry.item.title)
+                                .to_owned();
+                            let amount = entry
+                                .item
+                                .title
+                                .strip_prefix(&name)
+                                .map(str::trim)
+                                .unwrap_or(&entry.item.title)
+                                .to_owned();
+                            let rate_note = entry
+                                .item
+                                .subtitle
+                                .split('·')
+                                .next()
+                                .unwrap_or(&entry.item.subtitle)
+                                .trim()
+                                .to_owned();
+                            (name, amount, rate_note)
+                        })
+                        .collect(),
+                )
+            } else {
+                None
+            };
+
+            let results_list = if total_matches == 0 {
+                div()
+                    .flex()
+                    .h(px(list_h))
+                    .flex_shrink_0()
+                    .items_center()
+                    .justify_center()
+                    .text_sm()
+                    .text_color(rgb(0x71717a))
+                    .child("No matching results")
+            } else if let Some(cards) = currency_cards {
+                let extra_count = visible_rows.saturating_sub(4).max(2);
+                let extra_rows: Vec<_> = self
+                    .matches
+                    .iter()
+                    .enumerate()
+                    .skip(3)
+                    .take(extra_count)
+                    .map(|(idx, entry)| self.render_result_row(idx, entry, idx == selected_index, cx))
+                    .collect();
+
+                div()
+                    .flex()
+                    .flex_col()
+                    .h(px(list_h))
+                    .flex_shrink_0()
+                    .overflow_hidden()
+                    .gap(px(8.0))
+                    .child(self.render_currency_panel(
+                        self.input.text(),
+                        &cards,
+                        selected_index,
+                        cx,
+                    ))
+                    .child(div().flex().flex_col().gap(px(ROW_GAP)).children(extra_rows))
+            } else if let Some((expr, result)) = calc_hero {
+                let extra_count = visible_rows.saturating_sub(3).max(3);
+                let extra_rows: Vec<_> = self
+                    .matches
+                    .iter()
+                    .enumerate()
+                    .skip(1)
+                    .take(extra_count)
+                    .map(|(idx, entry)| self.render_result_row(idx, entry, idx == selected_index, cx))
+                    .collect();
+
+                div()
+                    .flex()
+                    .flex_col()
+                    .h(px(list_h))
+                    .flex_shrink_0()
+                    .overflow_hidden()
+                    .gap(px(8.0))
+                    .child(self.render_calculator_card(&expr, &result, selected_index == 0, cx))
+                    .child(div().flex().flex_col().gap(px(ROW_GAP)).children(extra_rows))
+            } else {
+                let rows: Vec<_> = self.matches[scroll_offset..visible_end]
+                    .iter()
+                    .enumerate()
+                    .map(|(offset, entry)| {
+                        let idx = scroll_offset + offset;
+                        self.render_result_row(idx, entry, idx == selected_index, cx)
+                    })
+                    .collect();
+
+                div()
+                    .flex()
+                    .flex_col()
+                    .h(px(list_h))
+                    .flex_shrink_0()
+                    .overflow_hidden()
+                    .gap(px(ROW_GAP))
+                    .children(rows)
+            };
+
+            let status_label = if total_matches == 0 {
+                "0".to_owned()
+            } else {
+                format!("{}/{}", selected_index + 1, total_matches)
+            };
+            let enter_label = enter_action_label(self.matches.get(selected_index));
+
+            let footer = match &self.error_message {
+                Some(err) => div()
+                    .flex()
+                    .items_center()
+                    .text_xs()
+                    .text_color(rgb(0xf87171))
+                    .child(err.clone()),
+                None => div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .text_xs()
+                    .text_color(rgb(0x71717a))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(div().size(px(6.0)).rounded_full().bg(rgb(p.accent)))
+                            .child(
+                                div()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(0xa1a1aa))
+                                    .child("cuty"),
+                            )
+                            .child(div().text_color(rgb(0x52525b)).child("·"))
+                            .child(status_label),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(keycap("Alt+Space", p))
+                            .child("Toggle")
+                            .child(keycap("↵", p))
+                            .child(enter_label)
+                            .child(keycap("Esc", p))
+                            .child("Hide"),
+                    ),
+            };
+
+            div()
+                .flex()
+                .flex_col()
+                .size_full()
+                .bg(rgb(p.surface))
+                .border_1()
+                .border_color(rgb(p.inner_border))
+                .rounded(px(INNER_RADIUS))
+                .p(px(OUTER_PADDING))
+                .gap(px(SECTION_GAP))
+                .child(
+                    div()
+                        .flex()
+                        .flex_shrink_0()
+                        .h(px(HEADER_HEIGHT))
+                        .items_center()
+                        .gap_2p5()
+                        .px_3()
+                        .rounded(px(10.0))
+                        .bg(rgb(p.elevated))
+                        .border_1()
+                        .border_color(rgb(p.subtle_border))
+                        .text_lg()
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(rgb(p.accent))
+                                .child("›"),
+                        )
+                        .child(query_display),
+                )
+                .child(results_list)
+                .child(
+                    div()
+                        .flex()
+                        .flex_shrink_0()
+                        .h(px(FOOTER_HEIGHT))
+                        .items_center()
+                        .pt_2()
+                        .border_t_1()
+                        .border_color(rgb(p.elevated))
+                        .child(div().w_full().child(footer)),
+                )
+    }
 }

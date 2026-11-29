@@ -8,6 +8,44 @@ use crate::theme::*;
 use crate::{CutyLauncher, ViewMode};
 
 impl CutyLauncher {
+    pub(crate) fn handle_qr_key_down(&mut self, key: &str, cx: &mut Context<Self>) {
+        let max_visible_qr = 5usize;
+        match key {
+            "escape" | "backspace" => {
+                self.view_mode = ViewMode::Launcher;
+                self.qr_results = Vec::new();
+                self.input.clear();
+                self.recompute_matches();
+                self.start_blink_task(cx);
+            }
+            "up" => {
+                self.selected_index = self.selected_index.saturating_sub(1);
+                if self.selected_index < self.scroll_offset {
+                    self.scroll_offset = self.selected_index;
+                }
+            }
+            "down" => {
+                let count = self.qr_results.len();
+                if count > 0 && self.selected_index + 1 < count {
+                    self.selected_index += 1;
+                    if self.selected_index >= self.scroll_offset + max_visible_qr {
+                        self.scroll_offset = self.selected_index + 1 - max_visible_qr;
+                    }
+                }
+            }
+            "enter" | "return" => {
+                if let Some(qr) = self.qr_results.get(self.selected_index).cloned() {
+                    if copy_to_clipboard(&qr.content).is_ok() {
+                        self.hide(cx);
+                        return;
+                    }
+                }
+            }
+            _ => {}
+        }
+        cx.notify();
+    }
+
     pub(crate) fn render_qr_result_view(&self, cx: &mut Context<Self>) -> Div {
         let p = self.palette();
         let body_h = list_height(self.config.size);

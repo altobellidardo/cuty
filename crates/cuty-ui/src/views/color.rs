@@ -7,6 +7,38 @@ use crate::theme::*;
 use crate::{CutyLauncher, ViewMode};
 
 impl CutyLauncher {
+    pub(crate) fn handle_color_key_down(&mut self, key: &str, cx: &mut Context<Self>) {
+        match key {
+            "escape" | "backspace" => {
+                self.view_mode = ViewMode::Launcher;
+                self.input.clear();
+                self.recompute_matches();
+                self.start_blink_task(cx);
+            }
+            "up" => self.selected_index = self.selected_index.saturating_sub(1),
+            "down" => {
+                if self.selected_index < 2 {
+                    self.selected_index += 1;
+                }
+            }
+            "enter" | "return" => {
+                if let Some(color) = self.picked_color {
+                    let val = match self.selected_index {
+                        0 => color.to_hex(),
+                        1 => color.to_rgb_string(),
+                        _ => color.to_hsl_string(),
+                    };
+                    if copy_to_clipboard(&val).is_ok() {
+                        self.hide(cx);
+                        return;
+                    }
+                }
+            }
+            _ => {}
+        }
+        cx.notify();
+    }
+
     pub(crate) fn render_color_result_view(&self, cx: &mut Context<Self>) -> Div {
         let p = self.palette();
         let body_h = list_height(self.config.size);

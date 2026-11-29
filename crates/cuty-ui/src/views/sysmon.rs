@@ -1,3 +1,4 @@
+use cuty_platform::sysmon::{kill_process, sample_system};
 use gpui::*;
 
 use crate::components::keycap;
@@ -5,6 +6,56 @@ use crate::theme::*;
 use crate::{CutyLauncher, ViewMode};
 
 impl CutyLauncher {
+    pub(crate) fn handle_sysmon_key_down(&mut self, key: &str, cx: &mut Context<Self>) {
+        let max_visible_procs = 4usize;
+        match key {
+            "escape" | "backspace" => {
+                self.view_mode = ViewMode::Launcher;
+                self._sysmon_task = None;
+                self.sysmon.top_processes = Vec::new();
+                self.input.clear();
+                self.recompute_matches();
+                self.start_blink_task(cx);
+            }
+            "up" => {
+                self.selected_index = self.selected_index.saturating_sub(1);
+                if self.selected_index < self.scroll_offset {
+                    self.scroll_offset = self.selected_index;
+                }
+            }
+            "down" => {
+                let count = self.sysmon.top_processes.len();
+                if count > 0 && self.selected_index + 1 < count {
+                    self.selected_index += 1;
+                    if self.selected_index >= self.scroll_offset + max_visible_procs {
+                        self.scroll_offset = self.selected_index + 1 - max_visible_procs;
+                    }
+                }
+            }
+            "delete" => {
+                if let Some(proc_info) = self.sysmon.top_processes.get(self.selected_index) {
+                    match kill_process(proc_info.pid) {
+                        Ok(()) => {
+                            let (snap, sample) = sample_system(self.prev_cpu);
+                            self.sysmon = snap;
+                            self.prev_cpu = Some(sample);
+                            let new_len = self.sysmon.top_processes.len();
+                            if new_len > 0 && self.selected_index >= new_len {
+                                self.selected_index = new_len - 1;
+                            }
+                            if self.scroll_offset > self.selected_index {
+                                self.scroll_offset = self.selected_index;
+                            }
+                        }
+                        Err(err) => self.error_message = Some(err),
+                    }
+                }
+            }
+            _ => {}
+        }
+        cx.notify();
+    }
+
     pub(crate) fn render_sysmon_view(&self, cx: &mut Context<Self>) -> Div {
         let p = self.palette();
         let body_h = list_height(self.config.size);
