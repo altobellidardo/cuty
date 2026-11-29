@@ -123,20 +123,20 @@ impl CutyLauncher {
             .rounded_lg()
             .border_1()
             .border_color(if is_selected {
-                rgb(p.active_row_border)
+                rgba(0xffffff24)
             } else {
-                rgb(p.surface)
+                rgba(0x00000000)
             })
             .bg(if is_selected {
-                rgb(p.active_row_bg)
+                glass(p.active_row_bg, 0xD8)
             } else {
-                rgb(p.surface)
+                rgba(0x00000000)
             })
             .hover(move |style| {
                 if is_selected {
                     style
                 } else {
-                    style.bg(rgb(p.hover))
+                    style.bg(rgba(0xffffff0d))
                 }
             })
             .child(
@@ -658,24 +658,23 @@ impl CutyLauncher {
                 .flex()
                 .flex_col()
                 .size_full()
-                .bg(rgb(p.surface))
-                .border_1()
-                .border_color(rgb(p.inner_border))
-                .rounded(px(INNER_RADIUS))
-                .p(px(OUTER_PADDING))
-                .gap(px(SECTION_GAP))
+                .gap(px(DETACHED_GAP))
                 .child(
+                    // Floating capsule search bar (#5 + #1 glass)
                     div()
                         .flex()
                         .flex_shrink_0()
                         .h(px(HEADER_HEIGHT))
                         .items_center()
-                        .gap_2p5()
-                        .px_3()
-                        .rounded(px(10.0))
-                        .bg(rgb(p.elevated))
+                        .gap_3()
+                        .px_4()
+                        .rounded_full()
+                        .bg(glass(p.surface, 0xEC))
                         .border_1()
-                        .border_color(rgb(p.subtle_border))
+                        .border_color(rgba(0xffffff2c))
+                        .shadow(floating_shadows())
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
                         .text_lg()
                         .child(
                             div()
@@ -686,17 +685,34 @@ impl CutyLauncher {
                         )
                         .child(query_display),
                 )
-                .child(results_list)
                 .child(
+                    // Detached floating results sheet (#5 + #1 glass)
                     div()
                         .flex()
-                        .flex_shrink_0()
-                        .h(px(FOOTER_HEIGHT))
-                        .items_center()
-                        .pt_2()
-                        .border_t_1()
-                        .border_color(rgb(p.elevated))
-                        .child(div().w_full().child(footer)),
+                        .flex_col()
+                        .flex_1()
+                        .min_h_0()
+                        .bg(glass(p.surface, 0xE6))
+                        .border_1()
+                        .border_color(rgba(0xffffff20))
+                        .rounded(px(INNER_RADIUS))
+                        .shadow(floating_shadows())
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+                        .p(px(OUTER_PADDING))
+                        .gap(px(SECTION_GAP))
+                        .child(results_list)
+                        .child(
+                            div()
+                                .flex()
+                                .flex_shrink_0()
+                                .h(px(FOOTER_HEIGHT))
+                                .items_center()
+                                .pt_2()
+                                .border_t_1()
+                                .border_color(rgba(0xffffff14))
+                                .child(div().w_full().child(footer)),
+                        ),
                 )
     }
 }

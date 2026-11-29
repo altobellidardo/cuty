@@ -1,19 +1,42 @@
 use cuty_core::{SizePreset, ThemePreset};
+use gpui::{BoxShadow, Rgba, hsla, point, px, rgba};
 
 pub const CALC_CARD_HEIGHT: f32 = 96.0;
 pub const CURRENCY_PANEL_HEIGHT: f32 = 132.0;
-pub const OUTER_BORDER: f32 = 1.0;
-pub const BEZEL_INSET: f32 = 4.0;
 pub const INNER_BORDER: f32 = 1.0;
 pub const OUTER_RADIUS: f32 = 18.0;
-pub const INNER_RADIUS: f32 = OUTER_RADIUS - OUTER_BORDER - BEZEL_INSET;
+pub const INNER_RADIUS: f32 = 18.0;
 pub const ROW_HEIGHT: f32 = 36.0;
 pub const ROW_GAP: f32 = 4.0;
-pub const HEADER_HEIGHT: f32 = 44.0;
+pub const HEADER_HEIGHT: f32 = 48.0;
+pub const DETACHED_GAP: f32 = 10.0;
 pub const FOOTER_HEIGHT: f32 = 32.0;
 pub const OUTER_PADDING: f32 = 12.0;
 pub const SECTION_GAP: f32 = 8.0;
 pub const SHADOW_MARGIN: f32 = 48.0;
+
+/// Combines a 24-bit RGB hex color with an 8-bit alpha channel for translucent glass surfaces.
+pub fn glass(hex: u32, alpha: u8) -> Rgba {
+    rgba((hex << 8) | u32::from(alpha))
+}
+
+/// Soft multi-layer elevation shadow shared by floating cards (unclipped inside `SHADOW_MARGIN`).
+pub fn floating_shadows() -> Vec<BoxShadow> {
+    vec![
+        BoxShadow {
+            color: hsla(0.0, 0.0, 0.0, 0.44),
+            offset: point(px(0.0), px(10.0)),
+            blur_radius: px(30.0),
+            spread_radius: px(-4.0),
+        },
+        BoxShadow {
+            color: hsla(0.0, 0.0, 0.0, 0.28),
+            offset: point(px(0.0), px(2.0)),
+            blur_radius: px(10.0),
+            spread_radius: px(0.0),
+        },
+    ]
+}
 
 pub fn list_height(size: SizePreset) -> f32 {
     let rows = size.visible_rows() as f32;
@@ -25,11 +48,13 @@ pub fn window_width(size: SizePreset) -> f32 {
 }
 
 pub fn window_height(size: SizePreset) -> f32 {
-    (OUTER_BORDER + BEZEL_INSET + INNER_BORDER + OUTER_PADDING + SHADOW_MARGIN) * 2.0
+    SHADOW_MARGIN * 2.0
         + HEADER_HEIGHT
+        + DETACHED_GAP
+        + (INNER_BORDER + OUTER_PADDING) * 2.0
         + list_height(size)
+        + SECTION_GAP
         + FOOTER_HEIGHT
-        + SECTION_GAP * 2.0
 }
 
 #[derive(Clone, Copy)]

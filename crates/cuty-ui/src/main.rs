@@ -848,15 +848,25 @@ impl CutyLauncher {
 
 impl Render for CutyLauncher {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = self.palette();
-
-        let inner_content = match self.view_mode {
-            ViewMode::Settings => self.render_settings_view(cx),
-            ViewMode::Clipboard => self.render_clipboard_view(cx),
-            ViewMode::SystemMonitor => self.render_sysmon_view(cx),
-            ViewMode::ColorResult => self.render_color_result_view(cx),
-            ViewMode::QrResult => self.render_qr_result_view(cx),
+        let content = match self.view_mode {
             ViewMode::Launcher => self.render_launcher_view(cx),
+            _ => {
+                let subview = match self.view_mode {
+                    ViewMode::Settings => self.render_settings_view(cx),
+                    ViewMode::Clipboard => self.render_clipboard_view(cx),
+                    ViewMode::SystemMonitor => self.render_sysmon_view(cx),
+                    ViewMode::ColorResult => self.render_color_result_view(cx),
+                    ViewMode::QrResult => self.render_qr_result_view(cx),
+                    ViewMode::Launcher => unreachable!(),
+                };
+                div()
+                    .size_full()
+                    .rounded(px(OUTER_RADIUS))
+                    .shadow(floating_shadows())
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+                    .child(subview)
+            }
         };
 
         div()
@@ -873,34 +883,9 @@ impl Render for CutyLauncher {
                 div()
                     .id("cuty-root")
                     .track_focus(&self.focus_handle)
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                        cx.stop_propagation();
-                    })
-                    .on_mouse_down(MouseButton::Right, |_, _, cx| {
-                        cx.stop_propagation();
-                    })
                     .on_key_down(cx.listener(Self::handle_key_down))
                     .size_full()
-                    .bg(rgb(p.outer_bg))
-                    .border_1()
-                    .border_color(rgba(0xffffff22))
-                    .rounded(px(OUTER_RADIUS))
-                    .shadow(vec![
-                        BoxShadow {
-                            color: hsla(0.0, 0.0, 0.0, 0.42),
-                            offset: point(px(0.0), px(10.0)),
-                            blur_radius: px(32.0),
-                            spread_radius: px(-4.0),
-                        },
-                        BoxShadow {
-                            color: hsla(0.0, 0.0, 0.0, 0.28),
-                            offset: point(px(0.0), px(2.0)),
-                            blur_radius: px(12.0),
-                            spread_radius: px(0.0),
-                        },
-                    ])
-                    .p(px(BEZEL_INSET))
-                    .child(inner_content),
+                    .child(content),
             )
     }
 }
