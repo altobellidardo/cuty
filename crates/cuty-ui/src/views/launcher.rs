@@ -123,12 +123,12 @@ impl CutyLauncher {
             .rounded_lg()
             .border_1()
             .border_color(if is_selected {
-                rgba(0xffffff24)
+                rgba(0xffffff30)
             } else {
                 rgba(0x00000000)
             })
             .bg(if is_selected {
-                glass(p.active_row_bg, 0xD8)
+                glass(p.active_row_bg, 0xB8)
             } else {
                 rgba(0x00000000)
             })
@@ -136,7 +136,7 @@ impl CutyLauncher {
                 if is_selected {
                     style
                 } else {
-                    style.bg(rgba(0xffffff0d))
+                    style.bg(rgba(0xffffff12))
                 }
             })
             .child(
@@ -669,9 +669,9 @@ impl CutyLauncher {
                         .gap_3()
                         .px_4()
                         .rounded_full()
-                        .bg(glass(p.surface, 0xEC))
+                        .bg(glass(p.surface, 0xC4))
                         .border_1()
-                        .border_color(rgba(0xffffff2c))
+                        .border_color(rgba(0xffffff3a))
                         .shadow(floating_shadows())
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
@@ -692,9 +692,9 @@ impl CutyLauncher {
                         .flex_col()
                         .flex_1()
                         .min_h_0()
-                        .bg(glass(p.surface, 0xE6))
+                        .bg(glass(p.surface, 0xB8))
                         .border_1()
-                        .border_color(rgba(0xffffff20))
+                        .border_color(rgba(0xffffff30))
                         .rounded(px(INNER_RADIUS))
                         .shadow(floating_shadows())
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
