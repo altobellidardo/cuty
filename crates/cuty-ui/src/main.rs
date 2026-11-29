@@ -860,12 +860,25 @@ impl Render for CutyLauncher {
         };
 
         div()
+            .id("cuty-shadow-backdrop")
             .size_full()
             .p(px(SHADOW_MARGIN))
+            .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
+                this.hide(cx);
+            }))
+            .on_mouse_down(MouseButton::Right, cx.listener(|this, _, _, cx| {
+                this.hide(cx);
+            }))
             .child(
                 div()
                     .id("cuty-root")
                     .track_focus(&self.focus_handle)
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                        cx.stop_propagation();
+                    })
+                    .on_mouse_down(MouseButton::Right, |_, _, cx| {
+                        cx.stop_propagation();
+                    })
                     .on_key_down(cx.listener(Self::handle_key_down))
                     .size_full()
                     .bg(rgb(p.outer_bg))
