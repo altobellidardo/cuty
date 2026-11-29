@@ -542,7 +542,7 @@ pub fn sync_launch_at_login(enabled: bool) {
 
             if enabled {
                 if let Ok(exe_path) = std::env::current_exe() {
-                    let quoted = format!("\"{}\"", exe_path.to_string_lossy());
+                    let quoted = format!("\"{}\" --background", exe_path.to_string_lossy());
                     let data: Vec<u16> = quoted.encode_utf16().chain(std::iter::once(0)).collect();
                     let byte_len = (data.len() * std::mem::size_of::<u16>()) as u32;
                     let _ = RegSetValueExW(

@@ -72,12 +72,20 @@ struct CutyLauncher {
 }
 
 impl CutyLauncher {
-    fn new(config: Config, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    fn new(
+        config: Config,
+        start_hidden: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let focus_handle = cx.focus_handle();
         window.focus(&focus_handle);
         let hwnd = configure_launcher_window();
 
-        sync_launch_at_login(config.launch_at_login);
+        // Never let a debug `cargo run` overwrite the user's production Windows startup entry.
+        if !cfg!(debug_assertions) {
+            sync_launch_at_login(config.launch_at_login);
+        }
 
         let items = discover_apps();
         let usage = load_usage_stats();
@@ -195,7 +203,7 @@ impl CutyLauncher {
             window_handle: window.window_handle(),
             focus_handle,
             _activation_sub: activation_sub,
-            is_visible: true,
+            is_visible: !start_hidden,
             view_mode: ViewMode::Launcher,
             config,
             input: TextInput::default(),
@@ -219,7 +227,14 @@ impl CutyLauncher {
             _sysmon_task: None,
         };
         launcher.recompute_matches();
-        launcher.start_blink_task(cx);
+        if start_hidden {
+            if let Some(hwnd) = launcher.hwnd {
+                hide_window(hwnd);
+            }
+            trim_process_memory();
+        } else {
+            launcher.start_blink_task(cx);
+        }
         launcher
     }
 
@@ -1231,6 +1246,7 @@ impl Render for CutyLauncher {
 }
 
 fn main() {
+    let start_hidden = std::env::args().any(|arg| arg == "--background");
     let config = load_or_create_config();
     let initial_size = config.size;
 
@@ -1244,7 +1260,7 @@ fn main() {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             titlebar: None,
             kind: WindowKind::PopUp,
-            focus: true,
+            focus: !start_hidden,
             is_resizable: false,
             is_movable: true,
             window_background: WindowBackgroundAppearance::Transparent,
@@ -1253,7 +1269,7 @@ fn main() {
 
         let cfg = config.clone();
         cx.open_window(options, move |window, cx| {
-            cx.new(|cx| CutyLauncher::new(cfg, window, cx))
+            cx.new(|cx| CutyLauncher::new(cfg, start_hidden, window, cx))
         })
         .expect("failed to open Cuty window");
     });
