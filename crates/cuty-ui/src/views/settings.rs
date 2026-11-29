@@ -1,5 +1,4 @@
 use cuty_core::{BackdropMode, SizePreset, ThemePreset};
-use gpui::prelude::FluentBuilder;
 use gpui::*;
 
 use crate::components::keycap;
@@ -106,7 +105,7 @@ impl CutyLauncher {
                 .p_1p5()
                 .rounded_lg()
                 .bg(rgb(swatch.outer_bg))
-                .border_1()
+                .border_2()
                 .border_color(if is_focused {
                     rgb(swatch.accent)
                 } else if active {
@@ -114,7 +113,6 @@ impl CutyLauncher {
                 } else {
                     rgb(swatch.subtle_border)
                 })
-                .when(is_focused, |el| el.border_2())
                 .child(
                     div()
                         .flex()
@@ -355,13 +353,12 @@ impl CutyLauncher {
             } else {
                 rgb(p.hover)
             })
-            .border_1()
+            .border_2()
             .border_color(if opacity_focused {
                 rgb(p.accent)
             } else {
                 rgb(p.subtle_border)
             })
-            .when(opacity_focused, |el| el.border_2())
             .child(
                 div()
                     .id("opacity-minus")
@@ -554,13 +551,12 @@ impl CutyLauncher {
                             } else {
                                 rgb(p.hover)
                             })
-                            .border_1()
+                            .border_2()
                             .border_color(if focused == 5 {
                                 rgb(p.accent)
                             } else {
                                 rgb(p.subtle_border)
                             })
-                            .when(focused == 5, |el| el.border_2())
                             .child(
                                 div()
                                     .text_xs()
