@@ -17,17 +17,6 @@ fn google_g_icon() -> Arc<Image> {
     .clone()
 }
 
-fn windows_terminal_icon() -> Arc<Image> {
-    static ICON: OnceLock<Arc<Image>> = OnceLock::new();
-    ICON.get_or_init(|| {
-        Arc::new(Image::from_bytes(
-            ImageFormat::Png,
-            include_bytes!("../../../assets/wt.png").to_vec(),
-        ))
-    })
-    .clone()
-}
-
 pub fn render_highlighted_title(title: &str, matched_indices: &[usize], accent: u32) -> Div {
     let mut container = div().flex().min_w_0().overflow_hidden().items_center().text_sm();
 
@@ -99,14 +88,6 @@ pub fn render_row_icon(
     icon_path: Option<&PathBuf>,
     p: ThemePalette,
 ) -> AnyElement {
-    if item.id == "wt" {
-        return img(windows_terminal_icon())
-            .size(px(20.0))
-            .rounded_sm()
-            .flex_shrink_0()
-            .into_any_element();
-    }
-
     if let Some(path) = icon_path {
         return img(path.clone())
             .size(px(20.0))
