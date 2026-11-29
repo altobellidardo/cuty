@@ -23,22 +23,15 @@ pub fn glass(hex: u32, alpha: u8) -> Rgba {
     rgba((r << 24) | (g << 16) | (b << 8) | u32::from(alpha))
 }
 
-/// Soft multi-layer elevation shadow shared by floating cards (unclipped inside `SHADOW_MARGIN`).
+/// Soft outer elevation shadow tuned for translucent GPUI cards (GPUI fills the interior
+/// of a `BoxShadow`, so low alpha keeps the glass translucency uniform across the whole card).
 pub fn floating_shadows() -> Vec<BoxShadow> {
-    vec![
-        BoxShadow {
-            color: hsla(0.0, 0.0, 0.0, 0.44),
-            offset: point(px(0.0), px(10.0)),
-            blur_radius: px(30.0),
-            spread_radius: px(-4.0),
-        },
-        BoxShadow {
-            color: hsla(0.0, 0.0, 0.0, 0.28),
-            offset: point(px(0.0), px(2.0)),
-            blur_radius: px(10.0),
-            spread_radius: px(0.0),
-        },
-    ]
+    vec![BoxShadow {
+        color: hsla(0.0, 0.0, 0.0, 0.16),
+        offset: point(px(0.0), px(8.0)),
+        blur_radius: px(28.0),
+        spread_radius: px(0.0),
+    }]
 }
 
 pub fn list_height(size: SizePreset) -> f32 {
