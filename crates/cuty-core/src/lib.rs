@@ -7,7 +7,7 @@ pub mod input;
 pub mod search;
 pub mod symbols;
 
-pub use config::{BackdropMode, Config, GlassOpacity, SizePreset, ThemePreset};
+pub use config::{BackdropMode, Config, SizePreset, ThemePreset};
 pub use search::{MatchResult, UsageStats, fuzzy_search, percent_encode, resolve_query};
 
 /// Action executed when the user presses `Enter` on a launcher item.
@@ -172,7 +172,7 @@ mod tests {
             theme: ThemePreset::Nord,
             size: SizePreset::Large,
             backdrop: BackdropMode::Strong,
-            opacity: GlassOpacity::Glass,
+            opacity_percent: 65,
         };
         let parsed = Config::from_toml(&cfg.to_toml());
         assert_eq!(parsed, cfg);

@@ -138,67 +138,6 @@ impl BackdropMode {
     }
 }
 
-/// Card surface translucency presets for Cuty's floating glass UI.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum GlassOpacity {
-    Solid,
-    #[default]
-    Balanced,
-    Glass,
-    Clear,
-}
-
-impl GlassOpacity {
-    pub const ALL: [Self; 4] = [Self::Solid, Self::Balanced, Self::Glass, Self::Clear];
-
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Solid => "solid",
-            Self::Balanced => "balanced",
-            Self::Glass => "glass",
-            Self::Clear => "clear",
-        }
-    }
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Solid => "Solid",
-            Self::Balanced => "80%",
-            Self::Glass => "68%",
-            Self::Clear => "56%",
-        }
-    }
-
-    /// Alpha byte for the main results sheet.
-    pub fn sheet_alpha(self) -> u8 {
-        match self {
-            Self::Solid => 0xF5,
-            Self::Balanced => 0xCC,
-            Self::Glass => 0xAD,
-            Self::Clear => 0x8F,
-        }
-    }
-
-    /// Alpha byte for the floating search capsule and sub-views.
-    pub fn capsule_alpha(self) -> u8 {
-        match self {
-            Self::Solid => 0xFA,
-            Self::Balanced => 0xD6,
-            Self::Glass => 0xB8,
-            Self::Clear => 0x99,
-        }
-    }
-
-    pub fn parse(s: &str) -> Self {
-        match s.trim().to_ascii_lowercase().as_str() {
-            "solid" => Self::Solid,
-            "glass" => Self::Glass,
-            "clear" => Self::Clear,
-            _ => Self::Balanced,
-        }
-    }
-}
-
 /// Basic user configuration persisted in `%APPDATA%\cuty\config.toml`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Config {
@@ -207,7 +146,8 @@ pub struct Config {
     pub theme: ThemePreset,
     pub size: SizePreset,
     pub backdrop: BackdropMode,
-    pub opacity: GlassOpacity,
+    /// Card surface opacity percentage (`40..=100`, default `80`).
+    pub opacity_percent: u8,
 }
 
 impl Default for Config {
@@ -218,12 +158,24 @@ impl Default for Config {
             theme: ThemePreset::Obsidian,
             size: SizePreset::Standard,
             backdrop: BackdropMode::Subtle,
-            opacity: GlassOpacity::Balanced,
+            opacity_percent: 80,
         }
     }
 }
 
 impl Config {
+    /// Alpha byte for the main results sheet (`40%..=100%`).
+    pub fn sheet_alpha(&self) -> u8 {
+        let pct = u16::from(self.opacity_percent.clamp(40, 100));
+        ((pct * 255 + 50) / 100) as u8
+    }
+
+    /// Alpha byte for the floating search capsule and sub-views (slightly denser for contrast).
+    pub fn capsule_alpha(&self) -> u8 {
+        let pct = u16::from(self.opacity_percent.saturating_add(4).clamp(44, 100));
+        ((pct * 255 + 50) / 100) as u8
+    }
+
     pub fn to_toml(&self) -> String {
         format!(
             "# Cuty launcher configuration\n\
@@ -236,14 +188,14 @@ impl Config {
              size = \"{}\"\n\
              # Backdrop dim: off, subtle, strong\n\
              backdrop = \"{}\"\n\
-             # Glass opacity: solid, balanced, glass, clear\n\
-             opacity = \"{}\"\n",
+             # Glass opacity percentage: 40..=100\n\
+             opacity = {}\n",
             self.hotkey,
             self.launch_at_login,
             self.theme.as_str(),
             self.size.as_str(),
             self.backdrop.as_str(),
-            self.opacity.as_str(),
+            self.opacity_percent.clamp(40, 100),
         )
     }
 
@@ -267,7 +219,18 @@ impl Config {
                 "theme" => config.theme = ThemePreset::parse(val),
                 "size" => config.size = SizePreset::parse(val),
                 "backdrop" => config.backdrop = BackdropMode::parse(val),
-                "opacity" => config.opacity = GlassOpacity::parse(val),
+                "opacity" => {
+                    config.opacity_percent = if let Ok(n) = val.parse::<u8>() {
+                        n.clamp(40, 100)
+                    } else {
+                        match val.to_ascii_lowercase().as_str() {
+                            "solid" => 96,
+                            "glass" => 68,
+                            "clear" => 56,
+                            _ => 80,
+                        }
+                    };
+                }
                 _ => {}
             }
         }

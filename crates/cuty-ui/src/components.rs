@@ -1,9 +1,21 @@
 use std::path::PathBuf;
+use std::sync::{Arc, OnceLock};
 
 use cuty_core::{ItemAction, LauncherItem, ResolvedEntry};
 use gpui::*;
 
 use crate::theme::ThemePalette;
+
+fn google_g_icon() -> Arc<Image> {
+    static ICON: OnceLock<Arc<Image>> = OnceLock::new();
+    ICON.get_or_init(|| {
+        Arc::new(Image::from_bytes(
+            ImageFormat::Png,
+            include_bytes!("../../../assets/google-g.png").to_vec(),
+        ))
+    })
+    .clone()
+}
 
 pub fn render_highlighted_title(title: &str, matched_indices: &[usize], accent: u32) -> Div {
     let mut container = div().flex().min_w_0().overflow_hidden().items_center().text_sm();
@@ -104,20 +116,9 @@ pub fn render_row_icon(
     }
 
     if matches!(item.action, ItemAction::OpenUrl(_)) {
-        return div()
-            .flex()
+        return img(google_g_icon())
+            .size(px(18.0))
             .flex_shrink_0()
-            .size(px(20.0))
-            .items_center()
-            .justify_center()
-            .rounded_full()
-            .bg(rgb(0xffffff))
-            .border_1()
-            .border_color(rgb(0x4285f4))
-            .text_xs()
-            .font_weight(FontWeight::EXTRA_BOLD)
-            .text_color(rgb(0x4285f4))
-            .child("G")
             .into_any_element();
     }
 

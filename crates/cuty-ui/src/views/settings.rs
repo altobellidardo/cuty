@@ -1,4 +1,4 @@
-use cuty_core::{BackdropMode, GlassOpacity, SizePreset, ThemePreset};
+use cuty_core::{BackdropMode, SizePreset, ThemePreset};
 use gpui::prelude::FluentBuilder;
 use gpui::*;
 
@@ -70,13 +70,9 @@ impl CutyLauncher {
                         self.set_backdrop(all[next], cx);
                     }
                     4 => {
-                        let all = GlassOpacity::ALL;
-                        let cur = all
-                            .iter()
-                            .position(|&o| o == self.config.opacity)
-                            .unwrap_or(0);
-                        let next = (cur as isize + step).rem_euclid(all.len() as isize) as usize;
-                        self.set_opacity(all[next], cx);
+                        let cur = self.config.opacity_percent as isize;
+                        let next = (cur + step * 5).clamp(40, 100) as u8;
+                        self.set_opacity_percent(next, cx);
                     }
                     _ => {
                         self.toggle_launch_at_login(cx);
@@ -313,53 +309,116 @@ impl CutyLauncher {
                 .child(mode.label())
         });
 
-        let opacity_buttons = GlassOpacity::ALL.into_iter().enumerate().map(|(idx, opacity)| {
-            let active = self.config.opacity == opacity;
-            let is_focused = active && focused == 4;
-            div()
-                .id(("opacity-btn", idx))
-                .cursor_pointer()
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.selected_index = 4;
-                    this.set_opacity(opacity, cx);
-                }))
-                .flex()
-                .flex_1()
-                .items_center()
-                .justify_center()
-                .px_2p5()
-                .py_1()
-                .rounded_lg()
-                .bg(if is_focused {
-                    rgb(p.accent)
-                } else if active {
-                    rgb(p.active_row_bg)
-                } else {
-                    rgb(p.hover)
-                })
-                .border_1()
-                .border_color(if is_focused {
-                    rgb(p.accent)
-                } else if active {
-                    rgb(p.active_row_border)
-                } else {
-                    rgb(p.subtle_border)
-                })
-                .text_xs()
-                .font_weight(if active {
-                    FontWeight::SEMIBOLD
-                } else {
-                    FontWeight::NORMAL
-                })
-                .text_color(if is_focused {
-                    rgb(0x09090b)
-                } else if active {
-                    rgb(0xf4f4f5)
-                } else {
-                    rgb(0xa1a1aa)
-                })
-                .child(opacity.label())
-        });
+        let opacity_pct = self.config.opacity_percent.clamp(40, 100);
+        let opacity_focused = focused == 4;
+        let slider_steps: Vec<_> = (0..=12usize)
+            .map(|idx| {
+                let pct = (40 + idx * 5) as u8;
+                let filled = pct <= opacity_pct;
+                let is_thumb = (opacity_pct as i32 - pct as i32).abs() <= 2;
+                div()
+                    .id(("opacity-step", idx))
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.selected_index = 4;
+                        this.set_opacity_percent(pct, cx);
+                    }))
+                    .flex()
+                    .flex_1()
+                    .h(px(22.0))
+                    .items_center()
+                    .child(
+                        div()
+                            .w_full()
+                            .h(if is_thumb { px(12.0) } else { px(6.0) })
+                            .rounded_sm()
+                            .bg(if is_thumb && opacity_focused {
+                                rgb(0xffffff)
+                            } else if filled {
+                                rgb(p.accent)
+                            } else {
+                                rgb(p.elevated)
+                            }),
+                    )
+            })
+            .collect();
+
+        let opacity_slider = div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .px_2p5()
+            .py_1()
+            .rounded_lg()
+            .bg(if opacity_focused {
+                rgb(p.active_row_bg)
+            } else {
+                rgb(p.hover)
+            })
+            .border_1()
+            .border_color(if opacity_focused {
+                rgb(p.accent)
+            } else {
+                rgb(p.subtle_border)
+            })
+            .when(opacity_focused, |el| el.border_2())
+            .child(
+                div()
+                    .id("opacity-minus")
+                    .cursor_pointer()
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.selected_index = 4;
+                        let next = this.config.opacity_percent.saturating_sub(5).max(40);
+                        this.set_opacity_percent(next, cx);
+                    }))
+                    .px_2()
+                    .py_0p5()
+                    .rounded_md()
+                    .bg(rgb(p.elevated))
+                    .text_xs()
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(rgb(0xd4d4d8))
+                    .child("−"),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .items_center()
+                    .gap_0p5()
+                    .children(slider_steps),
+            )
+            .child(
+                div()
+                    .id("opacity-plus")
+                    .cursor_pointer()
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.selected_index = 4;
+                        let next = this.config.opacity_percent.saturating_add(5).min(100);
+                        this.set_opacity_percent(next, cx);
+                    }))
+                    .px_2()
+                    .py_0p5()
+                    .rounded_md()
+                    .bg(rgb(p.elevated))
+                    .text_xs()
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(rgb(0xd4d4d8))
+                    .child("+"),
+            )
+            .child(
+                div()
+                    .w(px(38.0))
+                    .text_right()
+                    .text_xs()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(if opacity_focused {
+                        rgb(p.accent)
+                    } else {
+                        rgb(0xf4f4f5)
+                    })
+                    .child(format!("{opacity_pct}%")),
+            );
 
         let startup_on = self.config.launch_at_login;
         let section_label = |text: &'static str| {
@@ -374,7 +433,7 @@ impl CutyLauncher {
             .flex()
             .flex_col()
             .size_full()
-            .bg(glass(p.surface, self.config.opacity.capsule_alpha()))
+            .bg(glass(p.surface, self.config.capsule_alpha()))
             .border_1()
             .border_color(rgba(0xffffff30))
             .rounded(px(INNER_RADIUS))
@@ -474,7 +533,7 @@ impl CutyLauncher {
                             .flex_col()
                             .gap_1()
                             .child(section_label("GLASS OPACITY"))
-                            .child(div().flex().gap_2().children(opacity_buttons)),
+                            .child(opacity_slider),
                     )
                     .child(
                         div()
