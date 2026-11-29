@@ -65,6 +65,7 @@ struct CutyLauncher {
     selected_index: usize,
     scroll_offset: usize,
     cursor_visible: bool,
+    settings_scroll: ScrollHandle,
     error_message: Option<String>,
     _blink_task: Option<Task<()>>,
     _sysmon_task: Option<Task<()>>,
@@ -221,6 +222,7 @@ impl CutyLauncher {
             selected_index: 0,
             scroll_offset: 0,
             cursor_visible: true,
+            settings_scroll: ScrollHandle::new(),
             error_message,
             _blink_task: None,
             _sysmon_task: None,
@@ -664,6 +666,8 @@ impl CutyLauncher {
             }
             ItemAction::OpenSettings => {
                 self.view_mode = ViewMode::Settings;
+                self.selected_index = 0;
+                self.settings_scroll.scroll_to_item(0);
                 self.error_message = None;
                 cx.notify();
             }
@@ -692,7 +696,7 @@ impl CutyLauncher {
     fn handle_key_down(
         &mut self,
         event: &KeyDownEvent,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let key = event.keystroke.key.as_str();
@@ -701,6 +705,7 @@ impl CutyLauncher {
         self.cursor_visible = true;
 
         if mods.control && !mods.alt && !mods.platform && key.eq_ignore_ascii_case("q") {
+            cleanup_backdrop();
             cleanup_tray();
             cx.quit();
             return;
@@ -708,12 +713,7 @@ impl CutyLauncher {
 
         match self.view_mode {
             ViewMode::Settings => {
-                if matches!(key, "escape" | "backspace") {
-                    self.view_mode = ViewMode::Launcher;
-                    self.input.clear();
-                    self.recompute_matches();
-                    cx.notify();
-                }
+                self.handle_settings_key_down(key, window, cx);
                 return;
             }
             ViewMode::QrResult => {
@@ -874,15 +874,15 @@ impl Render for CutyLauncher {
                     .rounded(px(OUTER_RADIUS))
                     .shadow(vec![
                         BoxShadow {
-                            color: hsla(0.0, 0.0, 0.0, 0.58),
-                            offset: point(px(0.0), px(12.0)),
-                            blur_radius: px(22.0),
-                            spread_radius: px(-2.0),
+                            color: hsla(0.0, 0.0, 0.0, 0.42),
+                            offset: point(px(0.0), px(10.0)),
+                            blur_radius: px(32.0),
+                            spread_radius: px(-4.0),
                         },
                         BoxShadow {
-                            color: hsla(0.0, 0.0, 0.0, 0.40),
+                            color: hsla(0.0, 0.0, 0.0, 0.28),
                             offset: point(px(0.0), px(2.0)),
-                            blur_radius: px(8.0),
+                            blur_radius: px(12.0),
                             spread_radius: px(0.0),
                         },
                     ])

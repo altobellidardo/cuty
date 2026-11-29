@@ -13,7 +13,7 @@ pub const HEADER_HEIGHT: f32 = 44.0;
 pub const FOOTER_HEIGHT: f32 = 32.0;
 pub const OUTER_PADDING: f32 = 12.0;
 pub const SECTION_GAP: f32 = 8.0;
-pub const SHADOW_MARGIN: f32 = 24.0;
+pub const SHADOW_MARGIN: f32 = 48.0;
 
 pub fn list_height(size: SizePreset) -> f32 {
     let rows = size.visible_rows() as f32;

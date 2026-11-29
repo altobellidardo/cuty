@@ -95,8 +95,8 @@ impl SizePreset {
 /// Screen backdrop dimming intensity behind the floating launcher window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum BackdropMode {
-    #[default]
     Off,
+    #[default]
     Subtle,
     Strong,
 }
@@ -131,9 +131,9 @@ impl BackdropMode {
 
     pub fn parse(s: &str) -> Self {
         match s.trim().to_ascii_lowercase().as_str() {
-            "subtle" => Self::Subtle,
+            "off" => Self::Off,
             "strong" => Self::Strong,
-            _ => Self::Off,
+            _ => Self::Subtle,
         }
     }
 }
@@ -155,7 +155,7 @@ impl Default for Config {
             launch_at_login: false,
             theme: ThemePreset::Obsidian,
             size: SizePreset::Standard,
-            backdrop: BackdropMode::Off,
+            backdrop: BackdropMode::Subtle,
         }
     }
 }
