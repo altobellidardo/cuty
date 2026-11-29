@@ -1,5 +1,4 @@
 use cuty_core::{BackdropMode, SizePreset, ThemePreset};
-use cuty_platform::{config_path, launch_target};
 use gpui::*;
 
 use crate::components::keycap;
@@ -81,14 +80,19 @@ impl CutyLauncher {
     pub(crate) fn render_settings_view(&self, cx: &mut Context<Self>) -> Div {
         let p = self.palette();
         let body_h = list_height(self.config.size);
+        let focused = self.selected_index.min(SETTINGS_SECTIONS - 1);
 
         let theme_cards = ThemePreset::ALL.into_iter().enumerate().map(|(idx, preset)| {
             let swatch = ThemePalette::from_preset(preset);
             let active = self.config.theme == preset;
+            let is_focused = active && focused == 0;
             div()
                 .id(("theme-btn", idx))
                 .cursor_pointer()
-                .on_click(cx.listener(move |this, _, _, cx| this.set_theme(preset, cx)))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.selected_index = 0;
+                    this.set_theme(preset, cx);
+                }))
                 .flex()
                 .flex_col()
                 .flex_1()
@@ -97,8 +101,10 @@ impl CutyLauncher {
                 .rounded_lg()
                 .bg(rgb(swatch.outer_bg))
                 .border_1()
-                .border_color(if active {
+                .border_color(if is_focused {
                     rgb(swatch.accent)
+                } else if active {
+                    rgb(p.active_row_border)
                 } else {
                     rgb(swatch.subtle_border)
                 })
@@ -124,17 +130,25 @@ impl CutyLauncher {
                         } else {
                             FontWeight::NORMAL
                         })
-                        .text_color(rgb(0xf4f4f5))
+                        .text_color(if is_focused {
+                            rgb(0xffffff)
+                        } else if active {
+                            rgb(0xd4d4d8)
+                        } else {
+                            rgb(0xa1a1aa)
+                        })
                         .child(preset.label()),
                 )
         });
 
         let size_buttons = SizePreset::ALL.into_iter().enumerate().map(|(idx, preset)| {
             let active = self.config.size == preset;
+            let is_focused = active && focused == 1;
             div()
                 .id(("size-btn", idx))
                 .cursor_pointer()
                 .on_click(cx.listener(move |this, _, window, cx| {
+                    this.selected_index = 1;
                     this.set_size(preset, window, cx)
                 }))
                 .flex()
@@ -144,14 +158,18 @@ impl CutyLauncher {
                 .px_2p5()
                 .py_1p5()
                 .rounded_lg()
-                .bg(if active {
+                .bg(if is_focused {
                     rgb(p.active_row_bg)
+                } else if active {
+                    rgb(p.elevated)
                 } else {
                     rgb(p.hover)
                 })
                 .border_1()
-                .border_color(if active {
+                .border_color(if is_focused {
                     rgb(p.accent)
+                } else if active {
+                    rgb(p.active_row_border)
                 } else {
                     rgb(p.subtle_border)
                 })
@@ -163,7 +181,13 @@ impl CutyLauncher {
                         } else {
                             FontWeight::NORMAL
                         })
-                        .text_color(rgb(0xf4f4f5))
+                        .text_color(if is_focused {
+                            rgb(0xffffff)
+                        } else if active {
+                            rgb(0xd4d4d8)
+                        } else {
+                            rgb(0xa1a1aa)
+                        })
                         .child(preset.label()),
                 )
                 .child(
@@ -180,10 +204,12 @@ impl CutyLauncher {
 
         let hotkey_buttons = HOTKEY_OPTIONS.into_iter().enumerate().map(|(idx, combo)| {
             let active = self.config.hotkey.eq_ignore_ascii_case(combo);
+            let is_focused = active && focused == 2;
             div()
                 .id(("hotkey-btn", idx))
                 .cursor_pointer()
                 .on_click(cx.listener(move |this, _, _, cx| {
+                    this.selected_index = 2;
                     this.set_hotkey(combo, cx);
                 }))
                 .flex()
@@ -193,14 +219,18 @@ impl CutyLauncher {
                 .px_2p5()
                 .py_1()
                 .rounded_lg()
-                .bg(if active {
+                .bg(if is_focused {
                     rgb(p.active_row_bg)
+                } else if active {
+                    rgb(p.elevated)
                 } else {
                     rgb(p.hover)
                 })
                 .border_1()
-                .border_color(if active {
+                .border_color(if is_focused {
                     rgb(p.accent)
+                } else if active {
+                    rgb(p.active_row_border)
                 } else {
                     rgb(p.subtle_border)
                 })
@@ -210,8 +240,10 @@ impl CutyLauncher {
                 } else {
                     FontWeight::NORMAL
                 })
-                .text_color(if active {
-                    rgb(0xf4f4f5)
+                .text_color(if is_focused {
+                    rgb(0xffffff)
+                } else if active {
+                    rgb(0xd4d4d8)
                 } else {
                     rgb(0xa1a1aa)
                 })
@@ -220,10 +252,12 @@ impl CutyLauncher {
 
         let backdrop_buttons = BackdropMode::ALL.into_iter().enumerate().map(|(idx, mode)| {
             let active = self.config.backdrop == mode;
+            let is_focused = active && focused == 3;
             div()
                 .id(("backdrop-btn", idx))
                 .cursor_pointer()
                 .on_click(cx.listener(move |this, _, _, cx| {
+                    this.selected_index = 3;
                     this.set_backdrop(mode, cx);
                 }))
                 .flex()
@@ -233,14 +267,18 @@ impl CutyLauncher {
                 .px_2p5()
                 .py_1()
                 .rounded_lg()
-                .bg(if active {
+                .bg(if is_focused {
                     rgb(p.active_row_bg)
+                } else if active {
+                    rgb(p.elevated)
                 } else {
                     rgb(p.hover)
                 })
                 .border_1()
-                .border_color(if active {
+                .border_color(if is_focused {
                     rgb(p.accent)
+                } else if active {
+                    rgb(p.active_row_border)
                 } else {
                     rgb(p.subtle_border)
                 })
@@ -250,8 +288,10 @@ impl CutyLauncher {
                 } else {
                     FontWeight::NORMAL
                 })
-                .text_color(if active {
-                    rgb(0xf4f4f5)
+                .text_color(if is_focused {
+                    rgb(0xffffff)
+                } else if active {
+                    rgb(0xd4d4d8)
                 } else {
                     rgb(0xa1a1aa)
                 })
@@ -259,35 +299,12 @@ impl CutyLauncher {
         });
 
         let startup_on = self.config.launch_at_login;
-        let focused = self.selected_index.min(SETTINGS_SECTIONS - 1);
-        let section_label = |idx: usize, text: &'static str| {
-            let is_focused = focused == idx;
+        let section_label = |text: &'static str| {
             div()
-                .flex()
-                .items_center()
-                .gap_1p5()
-                .child(
-                    div()
-                        .w(px(3.0))
-                        .h(px(10.0))
-                        .rounded_full()
-                        .bg(if is_focused {
-                            rgb(p.accent)
-                        } else {
-                            rgba(0x00000000)
-                        }),
-                )
-                .child(
-                    div()
-                        .text_xs()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(if is_focused {
-                            rgb(p.accent)
-                        } else {
-                            rgb(0xa1a1aa)
-                        })
-                        .child(text),
-                )
+                .text_xs()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(rgb(0x71717a))
+                .child(text)
         };
 
         div()
@@ -342,20 +359,6 @@ impl CutyLauncher {
                                     .text_color(rgb(0xf4f4f5))
                                     .child("Cuty Settings"),
                             ),
-                    )
-                    .child(
-                        div()
-                            .id("open-toml-btn")
-                            .cursor_pointer()
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                if let Some(path) = config_path() {
-                                    let _ = launch_target(&path.to_string_lossy());
-                                    this.hide(cx);
-                                }
-                            }))
-                            .text_xs()
-                            .text_color(rgb(0xa1a1aa))
-                            .child("Edit config.toml ↗"),
                     ),
             )
             .child(
@@ -375,7 +378,7 @@ impl CutyLauncher {
                             .flex()
                             .flex_col()
                             .gap_1()
-                            .child(section_label(0, "THEME"))
+                            .child(section_label("THEME"))
                             .child(div().flex().gap_2().children(theme_cards)),
                     )
                     .child(
@@ -383,7 +386,7 @@ impl CutyLauncher {
                             .flex()
                             .flex_col()
                             .gap_1()
-                            .child(section_label(1, "WINDOW SIZE"))
+                            .child(section_label("WINDOW SIZE"))
                             .child(div().flex().gap_2().children(size_buttons)),
                     )
                     .child(
@@ -391,7 +394,7 @@ impl CutyLauncher {
                             .flex()
                             .flex_col()
                             .gap_1()
-                            .child(section_label(2, "GLOBAL HOTKEY"))
+                            .child(section_label("GLOBAL HOTKEY"))
                             .child(div().flex().gap_2().children(hotkey_buttons)),
                     )
                     .child(
@@ -399,7 +402,7 @@ impl CutyLauncher {
                             .flex()
                             .flex_col()
                             .gap_1()
-                            .child(section_label(3, "DIM BACKGROUND"))
+                            .child(section_label("DIM BACKGROUND"))
                             .child(div().flex().gap_2().children(backdrop_buttons)),
                     )
                     .child(
