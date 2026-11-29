@@ -15,9 +15,12 @@ pub const OUTER_PADDING: f32 = 12.0;
 pub const SECTION_GAP: f32 = 8.0;
 pub const SHADOW_MARGIN: f32 = 48.0;
 
-/// Combines a 24-bit RGB hex color with an 8-bit alpha channel for translucent glass surfaces.
+/// Combines a 24-bit RGB hex color with a subtle cool-white glass lift and 8-bit alpha channel.
 pub fn glass(hex: u32, alpha: u8) -> Rgba {
-    rgba((hex << 8) | u32::from(alpha))
+    let r = (((hex >> 16) & 0xFF) + 12).min(255);
+    let g = (((hex >> 8) & 0xFF) + 14).min(255);
+    let b = ((hex & 0xFF) + 18).min(255);
+    rgba((r << 24) | (g << 16) | (b << 8) | u32::from(alpha))
 }
 
 /// Soft multi-layer elevation shadow shared by floating cards (unclipped inside `SHADOW_MARGIN`).
