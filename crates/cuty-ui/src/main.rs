@@ -10,19 +10,19 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use cuty_core::{
-    Config, ItemAction, LauncherItem, ResolvedEntry, SizePreset, ThemePreset, UsageStats,
-    clipboard::ClipboardHistory, color::RgbColor, currency::DollarRates, input::TextInput,
-    resolve_query,
+    BackdropMode, Config, ItemAction, LauncherItem, ResolvedEntry, SizePreset, ThemePreset,
+    UsageStats, clipboard::ClipboardHistory, color::RgbColor, currency::DollarRates,
+    input::TextInput, resolve_query,
 };
 use cuty_platform::{
-    BackgroundEvent, BluetoothState, capture_screen_to_clipboard, cleanup_tray, config_path,
-    configure_launcher_window, copy_to_clipboard, discover_apps, get_bluetooth_state, hide_window,
-    icons::load_or_extract_icons, launch_target, load_clipboard_history, load_or_create_config,
-    load_usage_stats, pick_screen_color_blocking,
+    BackgroundEvent, BluetoothState, capture_screen_to_clipboard, cleanup_backdrop, cleanup_tray,
+    config_path, configure_launcher_window, copy_to_clipboard, discover_apps, get_bluetooth_state,
+    hide_window, icons::load_or_extract_icons, launch_target, load_clipboard_history,
+    load_or_create_config, load_usage_stats, pick_screen_color_blocking,
     qr::{DetectedQr, scan_screen_qr_codes},
     rates::{load_cached_rates, refresh_rates_if_stale},
     read_from_clipboard, resize_and_center_window, save_clipboard_history, save_config,
-    save_usage_stats, set_bluetooth_state, show_window, start_background_controller,
+    save_usage_stats, set_bluetooth_state, show_window, start_background_controller, sync_backdrop,
     sync_launch_at_login,
     sysmon::{CpuSample, SystemSnapshot, sample_system},
     toggle_mute, trim_process_memory, update_global_hotkey,
@@ -228,10 +228,14 @@ impl CutyLauncher {
         launcher.recompute_matches();
         if start_hidden {
             if let Some(hwnd) = launcher.hwnd {
+                sync_backdrop(hwnd, 0);
                 hide_window(hwnd);
             }
             trim_process_memory();
         } else {
+            if let Some(hwnd) = launcher.hwnd {
+                sync_backdrop(hwnd, launcher.config.backdrop.alpha());
+            }
             launcher.start_blink_task(cx);
         }
         launcher
@@ -314,13 +318,24 @@ impl CutyLauncher {
     fn set_size(&mut self, size_preset: SizePreset, window: &mut Window, cx: &mut Context<Self>) {
         self.config.size = size_preset;
         save_config(&self.config);
-        let w = size_preset.width();
+        let w = window_width(size_preset);
         let h = window_height(size_preset);
         window.resize(size(px(w), px(h)));
         if let Some(hwnd) = self.hwnd {
             resize_and_center_window(hwnd, w, h);
         }
         window.refresh();
+        cx.notify();
+    }
+
+    fn set_backdrop(&mut self, mode: BackdropMode, cx: &mut Context<Self>) {
+        self.config.backdrop = mode;
+        save_config(&self.config);
+        if self.is_visible
+            && let Some(hwnd) = self.hwnd
+        {
+            sync_backdrop(hwnd, mode.alpha());
+        }
         cx.notify();
     }
 
@@ -358,6 +373,7 @@ impl CutyLauncher {
         self.bt_state = None;
         self.bt_busy = false;
         if let Some(hwnd) = self.hwnd {
+            sync_backdrop(hwnd, 0);
             hide_window(hwnd);
         }
         trim_process_memory();
@@ -374,6 +390,7 @@ impl CutyLauncher {
         self.start_blink_task(cx);
         if let Some(hwnd) = self.hwnd {
             show_window(hwnd);
+            sync_backdrop(hwnd, self.config.backdrop.alpha());
         }
         window.activate_window();
         window.focus(&self.focus_handle);
@@ -489,6 +506,7 @@ impl CutyLauncher {
                     launcher.scroll_offset = 0;
                     if let Some(hwnd) = launcher.hwnd {
                         show_window(hwnd);
+                        sync_backdrop(hwnd, launcher.config.backdrop.alpha());
                     }
                     window.activate_window();
                     window.focus(&launcher.focus_handle);
@@ -664,6 +682,7 @@ impl CutyLauncher {
                 self.reload_apps(cx);
             }
             ItemAction::Quit => {
+                cleanup_backdrop();
                 cleanup_tray();
                 cx.quit();
             }
@@ -841,16 +860,35 @@ impl Render for CutyLauncher {
         };
 
         div()
-            .id("cuty-root")
-            .track_focus(&self.focus_handle)
-            .on_key_down(cx.listener(Self::handle_key_down))
             .size_full()
-            .bg(rgb(p.outer_bg))
-            .border_1()
-            .border_color(rgb(p.outer_border))
-            .rounded(px(OUTER_RADIUS))
-            .p(px(BEZEL_INSET))
-            .child(inner_content)
+            .p(px(SHADOW_MARGIN))
+            .child(
+                div()
+                    .id("cuty-root")
+                    .track_focus(&self.focus_handle)
+                    .on_key_down(cx.listener(Self::handle_key_down))
+                    .size_full()
+                    .bg(rgb(p.outer_bg))
+                    .border_1()
+                    .border_color(rgba(0xffffff22))
+                    .rounded(px(OUTER_RADIUS))
+                    .shadow(vec![
+                        BoxShadow {
+                            color: hsla(0.0, 0.0, 0.0, 0.58),
+                            offset: point(px(0.0), px(12.0)),
+                            blur_radius: px(22.0),
+                            spread_radius: px(-2.0),
+                        },
+                        BoxShadow {
+                            color: hsla(0.0, 0.0, 0.0, 0.40),
+                            offset: point(px(0.0), px(2.0)),
+                            blur_radius: px(8.0),
+                            spread_radius: px(0.0),
+                        },
+                    ])
+                    .p(px(BEZEL_INSET))
+                    .child(inner_content),
+            )
     }
 }
 
@@ -862,7 +900,7 @@ fn main() {
     Application::new().run(move |cx: &mut App| {
         let bounds = Bounds::centered(
             None,
-            size(px(initial_size.width()), px(window_height(initial_size))),
+            size(px(window_width(initial_size)), px(window_height(initial_size))),
             cx,
         );
         let options = WindowOptions {

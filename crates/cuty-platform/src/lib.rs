@@ -22,8 +22,8 @@ pub use tray::{
     BackgroundEvent, cleanup_tray, parse_hotkey, start_background_controller, update_global_hotkey,
 };
 pub use window::{
-    configure_launcher_window, hide_window, resize_and_center_window, show_window,
-    trim_process_memory,
+    cleanup_backdrop, configure_launcher_window, hide_window, resize_and_center_window,
+    show_window, sync_backdrop, trim_process_memory,
 };
 
 #[cfg(test)]

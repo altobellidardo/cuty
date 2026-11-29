@@ -92,6 +92,52 @@ impl SizePreset {
     }
 }
 
+/// Screen backdrop dimming intensity behind the floating launcher window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum BackdropMode {
+    #[default]
+    Off,
+    Subtle,
+    Strong,
+}
+
+impl BackdropMode {
+    pub const ALL: [Self; 3] = [Self::Off, Self::Subtle, Self::Strong];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Subtle => "subtle",
+            Self::Strong => "strong",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Off => "Off",
+            Self::Subtle => "Subtle",
+            Self::Strong => "Strong",
+        }
+    }
+
+    /// Win32 `LWA_ALPHA` opacity byte (0 = hidden, 255 = opaque black).
+    pub fn alpha(self) -> u8 {
+        match self {
+            Self::Off => 0,
+            Self::Subtle => 70,
+            Self::Strong => 140,
+        }
+    }
+
+    pub fn parse(s: &str) -> Self {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "subtle" => Self::Subtle,
+            "strong" => Self::Strong,
+            _ => Self::Off,
+        }
+    }
+}
+
 /// Basic user configuration persisted in `%APPDATA%\cuty\config.toml`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Config {
@@ -99,6 +145,7 @@ pub struct Config {
     pub launch_at_login: bool,
     pub theme: ThemePreset,
     pub size: SizePreset,
+    pub backdrop: BackdropMode,
 }
 
 impl Default for Config {
@@ -108,6 +155,7 @@ impl Default for Config {
             launch_at_login: false,
             theme: ThemePreset::Obsidian,
             size: SizePreset::Standard,
+            backdrop: BackdropMode::Off,
         }
     }
 }
@@ -122,11 +170,14 @@ impl Config {
              # Themes: obsidian, midnight, nord, rose\n\
              theme = \"{}\"\n\
              # Window size: compact, standard, large\n\
-             size = \"{}\"\n",
+             size = \"{}\"\n\
+             # Backdrop dim: off, subtle, strong\n\
+             backdrop = \"{}\"\n",
             self.hotkey,
             self.launch_at_login,
             self.theme.as_str(),
             self.size.as_str(),
+            self.backdrop.as_str(),
         )
     }
 
@@ -149,6 +200,7 @@ impl Config {
                 }
                 "theme" => config.theme = ThemePreset::parse(val),
                 "size" => config.size = SizePreset::parse(val),
+                "backdrop" => config.backdrop = BackdropMode::parse(val),
                 _ => {}
             }
         }

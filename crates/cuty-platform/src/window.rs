@@ -238,3 +238,188 @@ pub fn resize_and_center_window(hwnd: isize, logical_w: f32, logical_h: f32) {
     }
 }
 
+
+#[cfg(target_os = "windows")]
+static BACKDROP_HWND: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+
+/// Shows, updates, or hides a click-through dimmed Win32 backdrop window positioned directly
+/// behind `launcher_hwnd`. When `alpha == 0` or `launcher_hwnd == 0`, the backdrop is hidden.
+pub fn sync_backdrop(launcher_hwnd: isize, alpha: u8) {
+    #[cfg(target_os = "windows")]
+    {
+        use std::ffi::c_void;
+        use std::sync::atomic::Ordering;
+
+        const WS_POPUP: u32 = 0x8000_0000;
+        const WS_EX_LAYERED: u32 = 0x0008_0000;
+        const WS_EX_TOOLWINDOW: u32 = 0x0000_0080;
+        const WS_EX_TRANSPARENT: u32 = 0x0000_0020;
+        const WS_EX_NOACTIVATE: u32 = 0x0800_0000;
+        const LWA_ALPHA: u32 = 0x0000_0002;
+        const SW_HIDE: i32 = 0;
+        const SWP_NOACTIVATE: u32 = 0x0010;
+        const SWP_SHOWWINDOW: u32 = 0x0040;
+        const SM_XVIRTUALSCREEN: i32 = 76;
+        const SM_YVIRTUALSCREEN: i32 = 77;
+        const SM_CXVIRTUALSCREEN: i32 = 78;
+        const SM_CYVIRTUALSCREEN: i32 = 79;
+        const BLACK_BRUSH: i32 = 4;
+
+        #[repr(C)]
+        struct WndClassW {
+            style: u32,
+            lpfn_wnd_proc: unsafe extern "system" fn(isize, u32, usize, isize) -> isize,
+            cb_cls_extra: i32,
+            cb_wnd_extra: i32,
+            h_instance: isize,
+            h_icon: isize,
+            h_cursor: isize,
+            hbr_background: isize,
+            lpsz_menu_name: *const u16,
+            lpsz_class_name: *const u16,
+        }
+
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn GetModuleHandleW(lp_module_name: *const u16) -> isize;
+        }
+
+        #[link(name = "gdi32")]
+        unsafe extern "system" {
+            fn GetStockObject(i: i32) -> isize;
+        }
+
+        #[link(name = "user32")]
+        unsafe extern "system" {
+            fn DefWindowProcW(hwnd: isize, msg: u32, w_param: usize, l_param: isize) -> isize;
+            fn RegisterClassW(lp_wnd_class: *const WndClassW) -> u16;
+            fn CreateWindowExW(
+                dw_ex_style: u32,
+                lp_class_name: *const u16,
+                lp_window_name: *const u16,
+                dw_style: u32,
+                x: i32,
+                y: i32,
+                n_width: i32,
+                n_height: i32,
+                h_wnd_parent: isize,
+                h_menu: isize,
+                h_instance: isize,
+                lp_param: *const c_void,
+            ) -> isize;
+            fn SetLayeredWindowAttributes(
+                hwnd: isize,
+                cr_key: u32,
+                b_alpha: u8,
+                dw_flags: u32,
+            ) -> i32;
+            fn GetSystemMetrics(n_index: i32) -> i32;
+            fn ShowWindow(hwnd: isize, n_cmd_show: i32) -> i32;
+            fn SetWindowPos(
+                hwnd: isize,
+                hwnd_insert_after: isize,
+                x: i32,
+                y: i32,
+                cx: i32,
+                cy: i32,
+                u_flags: u32,
+            ) -> i32;
+        }
+
+        // SAFETY: Creates and positions a click-through layered window owned by our process.
+        unsafe {
+            let mut hwnd = BACKDROP_HWND.load(Ordering::Acquire);
+
+            if alpha == 0 || launcher_hwnd == 0 {
+                if hwnd != 0 {
+                    let _ = ShowWindow(hwnd, SW_HIDE);
+                }
+                return;
+            }
+
+            if hwnd == 0 {
+                let h_instance = GetModuleHandleW(std::ptr::null());
+                let class_name: Vec<u16> = "CutyDimBackdropClass"
+                    .encode_utf16()
+                    .chain(std::iter::once(0))
+                    .collect();
+
+                let wc = WndClassW {
+                    style: 0,
+                    lpfn_wnd_proc: DefWindowProcW,
+                    cb_cls_extra: 0,
+                    cb_wnd_extra: 0,
+                    h_instance,
+                    h_icon: 0,
+                    h_cursor: 0,
+                    hbr_background: GetStockObject(BLACK_BRUSH),
+                    lpsz_menu_name: std::ptr::null(),
+                    lpsz_class_name: class_name.as_ptr(),
+                };
+                let _ = RegisterClassW(&raw const wc);
+
+                hwnd = CreateWindowExW(
+                    WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE,
+                    class_name.as_ptr(),
+                    class_name.as_ptr(),
+                    WS_POPUP,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    h_instance,
+                    std::ptr::null(),
+                );
+                if hwnd == 0 {
+                    return;
+                }
+                BACKDROP_HWND.store(hwnd, Ordering::Release);
+            }
+
+            let vx = GetSystemMetrics(SM_XVIRTUALSCREEN);
+            let vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
+            let vw = GetSystemMetrics(SM_CXVIRTUALSCREEN);
+            let vh = GetSystemMetrics(SM_CYVIRTUALSCREEN);
+
+            let _ = SetLayeredWindowAttributes(hwnd, 0, alpha, LWA_ALPHA);
+            // Position directly behind `launcher_hwnd` in z-order without stealing focus.
+            let _ = SetWindowPos(
+                hwnd,
+                launcher_hwnd,
+                vx,
+                vy,
+                vw,
+                vh,
+                SWP_NOACTIVATE | SWP_SHOWWINDOW,
+            );
+        }
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (launcher_hwnd, alpha);
+    }
+}
+
+/// Destroys the dimmed backdrop window cleanly on application exit.
+pub fn cleanup_backdrop() {
+    #[cfg(target_os = "windows")]
+    {
+        use std::sync::atomic::Ordering;
+
+        #[link(name = "user32")]
+        unsafe extern "system" {
+            fn DestroyWindow(hwnd: isize) -> i32;
+        }
+
+        let hwnd = BACKDROP_HWND.swap(0, Ordering::AcqRel);
+        if hwnd != 0 {
+            // SAFETY: Destroys our own backdrop HWND on exit.
+            unsafe {
+                let _ = DestroyWindow(hwnd);
+            }
+        }
+    }
+}

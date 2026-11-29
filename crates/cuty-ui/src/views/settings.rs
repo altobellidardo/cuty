@@ -1,4 +1,4 @@
-use cuty_core::{SizePreset, ThemePreset};
+use cuty_core::{BackdropMode, SizePreset, ThemePreset};
 use cuty_platform::{config_path, launch_target};
 use gpui::*;
 
@@ -148,6 +148,46 @@ impl CutyLauncher {
                 .child(combo)
         });
 
+        let backdrop_buttons = BackdropMode::ALL.into_iter().enumerate().map(|(idx, mode)| {
+            let active = self.config.backdrop == mode;
+            div()
+                .id(("backdrop-btn", idx))
+                .cursor_pointer()
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.set_backdrop(mode, cx);
+                }))
+                .flex()
+                .flex_1()
+                .items_center()
+                .justify_center()
+                .px_2p5()
+                .py_1()
+                .rounded_lg()
+                .bg(if active {
+                    rgb(p.active_row_bg)
+                } else {
+                    rgb(p.hover)
+                })
+                .border_1()
+                .border_color(if active {
+                    rgb(p.accent)
+                } else {
+                    rgb(p.subtle_border)
+                })
+                .text_xs()
+                .font_weight(if active {
+                    FontWeight::SEMIBOLD
+                } else {
+                    FontWeight::NORMAL
+                })
+                .text_color(if active {
+                    rgb(0xf4f4f5)
+                } else {
+                    rgb(0xa1a1aa)
+                })
+                .child(mode.label())
+        });
+
         let startup_on = self.config.launch_at_login;
 
         div()
@@ -220,13 +260,15 @@ impl CutyLauncher {
             )
             .child(
                 div()
+                    .id("settings-scroll")
                     .flex()
                     .flex_col()
                     .h(px(body_h))
                     .flex_shrink_0()
-                    .overflow_hidden()
-                    .gap_1p5()
+                    .overflow_y_scroll()
+                    .gap_2()
                     .px_1()
+                    .pb_1()
                     .child(
                         div()
                             .flex()
@@ -268,6 +310,20 @@ impl CutyLauncher {
                                     .child("GLOBAL HOTKEY"),
                             )
                             .child(div().flex().gap_2().children(hotkey_buttons)),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(0xa1a1aa))
+                                    .child("DIM BACKGROUND"),
+                            )
+                            .child(div().flex().gap_2().children(backdrop_buttons)),
                     )
                     .child(
                         div()

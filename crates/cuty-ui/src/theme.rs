@@ -13,14 +13,19 @@ pub const HEADER_HEIGHT: f32 = 44.0;
 pub const FOOTER_HEIGHT: f32 = 32.0;
 pub const OUTER_PADDING: f32 = 12.0;
 pub const SECTION_GAP: f32 = 8.0;
+pub const SHADOW_MARGIN: f32 = 24.0;
 
 pub fn list_height(size: SizePreset) -> f32 {
     let rows = size.visible_rows() as f32;
     rows * ROW_HEIGHT + (rows - 1.0) * ROW_GAP
 }
 
+pub fn window_width(size: SizePreset) -> f32 {
+    size.width() + SHADOW_MARGIN * 2.0
+}
+
 pub fn window_height(size: SizePreset) -> f32 {
-    (OUTER_BORDER + BEZEL_INSET + INNER_BORDER + OUTER_PADDING) * 2.0
+    (OUTER_BORDER + BEZEL_INSET + INNER_BORDER + OUTER_PADDING + SHADOW_MARGIN) * 2.0
         + HEADER_HEIGHT
         + list_height(size)
         + FOOTER_HEIGHT
@@ -30,7 +35,6 @@ pub fn window_height(size: SizePreset) -> f32 {
 #[derive(Clone, Copy)]
 pub struct ThemePalette {
     pub outer_bg: u32,
-    pub outer_border: u32,
     pub surface: u32,
     pub inner_border: u32,
     pub elevated: u32,
@@ -47,7 +51,6 @@ impl ThemePalette {
         match preset {
             ThemePreset::Obsidian => Self {
                 outer_bg: 0x101014,
-                outer_border: 0x27272e,
                 surface: 0x17171c,
                 inner_border: 0x383842,
                 elevated: 0x222229,
@@ -60,7 +63,6 @@ impl ThemePalette {
             },
             ThemePreset::Midnight => Self {
                 outer_bg: 0x0b0b14,
-                outer_border: 0x23233a,
                 surface: 0x12121f,
                 inner_border: 0x333352,
                 elevated: 0x1e1e33,
@@ -73,7 +75,6 @@ impl ThemePalette {
             },
             ThemePreset::Nord => Self {
                 outer_bg: 0x1e222a,
-                outer_border: 0x323946,
                 surface: 0x252a34,
                 inner_border: 0x434c5e,
                 elevated: 0x313846,
@@ -86,7 +87,6 @@ impl ThemePalette {
             },
             ThemePreset::Rose => Self {
                 outer_bg: 0x130e12,
-                outer_border: 0x30222b,
                 surface: 0x1b1419,
                 inner_border: 0x473340,
                 elevated: 0x291e26,
