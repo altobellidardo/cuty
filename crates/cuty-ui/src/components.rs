@@ -103,6 +103,24 @@ pub fn render_row_icon(
             .into_any_element();
     }
 
+    if matches!(item.action, ItemAction::OpenUrl(_)) {
+        return div()
+            .flex()
+            .flex_shrink_0()
+            .size(px(20.0))
+            .items_center()
+            .justify_center()
+            .rounded_full()
+            .bg(rgb(0xffffff))
+            .border_1()
+            .border_color(rgb(0x4285f4))
+            .text_xs()
+            .font_weight(FontWeight::EXTRA_BOLD)
+            .text_color(rgb(0x4285f4))
+            .child("G")
+            .into_any_element();
+    }
+
     let badge = match &item.action {
         ItemAction::CopyToClipboard(_) if item.id.starts_with("calc:") => "=".to_owned(),
         ItemAction::CopyToClipboard(_) if item.id.starts_with("fx:") => "$".to_owned(),

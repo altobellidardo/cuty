@@ -1,4 +1,5 @@
-use cuty_core::{BackdropMode, SizePreset, ThemePreset};
+use cuty_core::{BackdropMode, GlassOpacity, SizePreset, ThemePreset};
+use gpui::prelude::FluentBuilder;
 use gpui::*;
 
 use crate::components::keycap;
@@ -6,7 +7,7 @@ use crate::theme::*;
 use crate::{CutyLauncher, ViewMode};
 
 const HOTKEY_OPTIONS: [&str; 3] = ["Alt+Space", "Ctrl+Space", "Ctrl+Alt+Space"];
-const SETTINGS_SECTIONS: usize = 5;
+const SETTINGS_SECTIONS: usize = 6;
 
 impl CutyLauncher {
     pub(crate) fn handle_settings_key_down(
@@ -68,6 +69,15 @@ impl CutyLauncher {
                         let next = (cur as isize + step).rem_euclid(all.len() as isize) as usize;
                         self.set_backdrop(all[next], cx);
                     }
+                    4 => {
+                        let all = GlassOpacity::ALL;
+                        let cur = all
+                            .iter()
+                            .position(|&o| o == self.config.opacity)
+                            .unwrap_or(0);
+                        let next = (cur as isize + step).rem_euclid(all.len() as isize) as usize;
+                        self.set_opacity(all[next], cx);
+                    }
                     _ => {
                         self.toggle_launch_at_login(cx);
                     }
@@ -108,6 +118,7 @@ impl CutyLauncher {
                 } else {
                     rgb(swatch.subtle_border)
                 })
+                .when(is_focused, |el| el.border_2())
                 .child(
                     div()
                         .flex()
@@ -159,9 +170,9 @@ impl CutyLauncher {
                 .py_1p5()
                 .rounded_lg()
                 .bg(if is_focused {
-                    rgb(p.active_row_bg)
+                    rgb(p.accent)
                 } else if active {
-                    rgb(p.elevated)
+                    rgb(p.active_row_bg)
                 } else {
                     rgb(p.hover)
                 })
@@ -182,9 +193,9 @@ impl CutyLauncher {
                             FontWeight::NORMAL
                         })
                         .text_color(if is_focused {
-                            rgb(0xffffff)
+                            rgb(0x09090b)
                         } else if active {
-                            rgb(0xd4d4d8)
+                            rgb(0xf4f4f5)
                         } else {
                             rgb(0xa1a1aa)
                         })
@@ -193,7 +204,11 @@ impl CutyLauncher {
                 .child(
                     div()
                         .text_xs()
-                        .text_color(rgb(0x71717a))
+                        .text_color(if is_focused {
+                            rgb(0x18181b)
+                        } else {
+                            rgb(0x71717a)
+                        })
                         .child(format!(
                             "{}px · {} rows",
                             preset.width() as i32,
@@ -220,9 +235,9 @@ impl CutyLauncher {
                 .py_1()
                 .rounded_lg()
                 .bg(if is_focused {
-                    rgb(p.active_row_bg)
+                    rgb(p.accent)
                 } else if active {
-                    rgb(p.elevated)
+                    rgb(p.active_row_bg)
                 } else {
                     rgb(p.hover)
                 })
@@ -241,9 +256,9 @@ impl CutyLauncher {
                     FontWeight::NORMAL
                 })
                 .text_color(if is_focused {
-                    rgb(0xffffff)
+                    rgb(0x09090b)
                 } else if active {
-                    rgb(0xd4d4d8)
+                    rgb(0xf4f4f5)
                 } else {
                     rgb(0xa1a1aa)
                 })
@@ -268,9 +283,9 @@ impl CutyLauncher {
                 .py_1()
                 .rounded_lg()
                 .bg(if is_focused {
-                    rgb(p.active_row_bg)
+                    rgb(p.accent)
                 } else if active {
-                    rgb(p.elevated)
+                    rgb(p.active_row_bg)
                 } else {
                     rgb(p.hover)
                 })
@@ -289,13 +304,61 @@ impl CutyLauncher {
                     FontWeight::NORMAL
                 })
                 .text_color(if is_focused {
-                    rgb(0xffffff)
+                    rgb(0x09090b)
                 } else if active {
-                    rgb(0xd4d4d8)
+                    rgb(0xf4f4f5)
                 } else {
                     rgb(0xa1a1aa)
                 })
                 .child(mode.label())
+        });
+
+        let opacity_buttons = GlassOpacity::ALL.into_iter().enumerate().map(|(idx, opacity)| {
+            let active = self.config.opacity == opacity;
+            let is_focused = active && focused == 4;
+            div()
+                .id(("opacity-btn", idx))
+                .cursor_pointer()
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.selected_index = 4;
+                    this.set_opacity(opacity, cx);
+                }))
+                .flex()
+                .flex_1()
+                .items_center()
+                .justify_center()
+                .px_2p5()
+                .py_1()
+                .rounded_lg()
+                .bg(if is_focused {
+                    rgb(p.accent)
+                } else if active {
+                    rgb(p.active_row_bg)
+                } else {
+                    rgb(p.hover)
+                })
+                .border_1()
+                .border_color(if is_focused {
+                    rgb(p.accent)
+                } else if active {
+                    rgb(p.active_row_border)
+                } else {
+                    rgb(p.subtle_border)
+                })
+                .text_xs()
+                .font_weight(if active {
+                    FontWeight::SEMIBOLD
+                } else {
+                    FontWeight::NORMAL
+                })
+                .text_color(if is_focused {
+                    rgb(0x09090b)
+                } else if active {
+                    rgb(0xf4f4f5)
+                } else {
+                    rgb(0xa1a1aa)
+                })
+                .child(opacity.label())
         });
 
         let startup_on = self.config.launch_at_login;
@@ -311,7 +374,7 @@ impl CutyLauncher {
             .flex()
             .flex_col()
             .size_full()
-            .bg(glass(p.surface, 0xD6))
+            .bg(glass(p.surface, self.config.opacity.capsule_alpha()))
             .border_1()
             .border_color(rgba(0xffffff30))
             .rounded(px(INNER_RADIUS))
@@ -407,10 +470,18 @@ impl CutyLauncher {
                     )
                     .child(
                         div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(section_label("GLASS OPACITY"))
+                            .child(div().flex().gap_2().children(opacity_buttons)),
+                    )
+                    .child(
+                        div()
                             .id("startup-toggle")
                             .cursor_pointer()
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.selected_index = 4;
+                                this.selected_index = 5;
                                 this.toggle_launch_at_login(cx);
                             }))
                             .flex()
@@ -419,17 +490,18 @@ impl CutyLauncher {
                             .px_3()
                             .py_1()
                             .rounded_lg()
-                            .bg(if focused == 4 {
+                            .bg(if focused == 5 {
                                 rgb(p.active_row_bg)
                             } else {
                                 rgb(p.hover)
                             })
                             .border_1()
-                            .border_color(if focused == 4 {
+                            .border_color(if focused == 5 {
                                 rgb(p.accent)
                             } else {
                                 rgb(p.subtle_border)
                             })
+                            .when(focused == 5, |el| el.border_2())
                             .child(
                                 div()
                                     .text_xs()

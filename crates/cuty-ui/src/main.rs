@@ -10,8 +10,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use cuty_core::{
-    BackdropMode, Config, ItemAction, LauncherItem, ResolvedEntry, SizePreset, ThemePreset,
-    UsageStats, clipboard::ClipboardHistory, color::RgbColor, currency::DollarRates,
+    BackdropMode, Config, GlassOpacity, ItemAction, LauncherItem, ResolvedEntry, SizePreset,
+    ThemePreset, UsageStats, clipboard::ClipboardHistory, color::RgbColor, currency::DollarRates,
     input::TextInput, resolve_query,
 };
 use cuty_platform::{
@@ -338,6 +338,12 @@ impl CutyLauncher {
         {
             sync_backdrop(hwnd, mode.alpha());
         }
+        cx.notify();
+    }
+
+    fn set_opacity(&mut self, opacity: GlassOpacity, cx: &mut Context<Self>) {
+        self.config.opacity = opacity;
+        save_config(&self.config);
         cx.notify();
     }
 
