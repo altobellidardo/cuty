@@ -311,7 +311,7 @@ impl CutyLauncher {
             .flex()
             .flex_col()
             .size_full()
-            .bg(glass(p.surface, 0xC7))
+            .bg(glass(p.surface, 0xD6))
             .border_1()
             .border_color(rgba(0xffffff30))
             .rounded(px(INNER_RADIUS))
