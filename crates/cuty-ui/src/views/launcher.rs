@@ -1,4 +1,4 @@
-use cuty_core::{ItemAction, ResolvedEntry};
+use cuty_core::{ItemAction, ResolvedEntry, link_subtitle};
 use cuty_platform::BluetoothState;
 use gpui::*;
 
@@ -437,6 +437,11 @@ impl CutyLauncher {
             let scroll_offset = self.scroll_offset.min(max_offset);
             let visible_end = (scroll_offset + visible_rows).min(total_matches);
 
+            let placeholder_text = match &self.pending_query_link {
+                Some(ql) => format!("Search {}... (Enter empty to open home)", ql.name),
+                None => "Search apps, commands, or math...".to_owned(),
+            };
+
             let query_display = if self.input.is_empty() {
                 div()
                     .flex()
@@ -448,8 +453,8 @@ impl CutyLauncher {
                     .child(
                         div()
                             .pl_0p5()
-                            .text_color(rgb(0x71717a))
-                            .child("Search apps, commands, or math..."),
+                            .text_color(rgb(0x8e8e99))
+                            .child(placeholder_text),
                     )
             } else {
                 let nbsp = |s: &str| s.replace(' ', "\u{00A0}");
@@ -530,7 +535,117 @@ impl CutyLauncher {
                 None
             };
 
-            let results_list = if total_matches == 0 {
+            let results_list = if let Some(ql) = &self.pending_query_link {
+                let trimmed = self.input.text().trim();
+                let host = link_subtitle(&ql.template);
+                let preview_title = if trimmed.is_empty() {
+                    format!("Open {}", ql.name)
+                } else {
+                    format!("Search {} for \"{trimmed}\"", ql.name)
+                };
+                let preview_subtitle = if trimmed.is_empty() {
+                    format!("{host} · Home")
+                } else {
+                    host
+                };
+                let preview_icon: AnyElement = if let Some(path) = self.icons.get(&ql.id) {
+                    img(path.clone())
+                        .size(px(20.0))
+                        .rounded_sm()
+                        .flex_shrink_0()
+                        .into_any_element()
+                } else {
+                    div()
+                        .flex()
+                        .flex_shrink_0()
+                        .size(px(20.0))
+                        .items_center()
+                        .justify_center()
+                        .rounded_sm()
+                        .bg(rgb(p.elevated))
+                        .text_xs()
+                        .text_color(rgb(p.accent))
+                        .child("↗")
+                        .into_any_element()
+                };
+
+                div()
+                    .flex()
+                    .flex_col()
+                    .h(px(list_h))
+                    .flex_shrink_0()
+                    .overflow_hidden()
+                    .gap(px(ROW_GAP))
+                    .child(
+                        div()
+                            .id("pending-query-preview")
+                            .cursor_pointer()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.execute_pending_query_link(cx);
+                            }))
+                            .flex()
+                            .flex_shrink_0()
+                            .h(px(ROW_HEIGHT))
+                            .items_center()
+                            .justify_between()
+                            .gap_3()
+                            .px_2p5()
+                            .rounded_lg()
+                            .border_1()
+                            .border_color(rgba(0xffffff30))
+                            .bg(glass(p.active_row_bg, 0xB8))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .items_center()
+                                    .gap_2p5()
+                                    .child(
+                                        div()
+                                            .flex_shrink_0()
+                                            .w(px(3.0))
+                                            .h(px(16.0))
+                                            .rounded_full()
+                                            .bg(rgb(p.accent)),
+                                    )
+                                    .child(preview_icon)
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(rgb(0xf4f4f5))
+                                            .child(preview_title),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_shrink_0()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(rgb(0xa1a1aa))
+                                            .child(preview_subtitle),
+                                    )
+                                    .child(
+                                        div()
+                                            .px_1p5()
+                                            .py_0p5()
+                                            .rounded_sm()
+                                            .bg(rgb(p.elevated))
+                                            .border_1()
+                                            .border_color(rgb(p.active_row_border))
+                                            .text_xs()
+                                            .text_color(rgb(p.accent))
+                                            .child("↵"),
+                                    ),
+                            ),
+                    )
+            } else if total_matches == 0 {
                 div()
                     .flex()
                     .h(px(list_h))
@@ -605,17 +720,40 @@ impl CutyLauncher {
                     .children(rows)
             };
 
-            let status_label = if total_matches == 0 {
+            let status_label = if let Some(ql) = &self.pending_query_link {
+                ql.name.clone()
+            } else if total_matches == 0 {
                 "0".to_owned()
             } else {
                 format!("{}/{}", selected_index + 1, total_matches)
             };
-            let enter_label = enter_action_label(self.matches.get(selected_index));
-            let context_actions = self.selected_context_actions();
+            let enter_label = if self.pending_query_link.is_some() {
+                if self.input.text().trim().is_empty() {
+                    "Open Home"
+                } else {
+                    "Search"
+                }
+            } else {
+                enter_action_label(self.matches.get(selected_index))
+            };
+            let context_actions = if self.pending_query_link.is_some() {
+                Vec::new()
+            } else {
+                self.selected_context_actions()
+            };
             let has_context_actions = !context_actions.is_empty();
             let show_action_menu = self.action_menu_open && has_context_actions;
 
-            let footer_hints = if show_action_menu {
+            let footer_hints = if self.pending_query_link.is_some() {
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(keycap("↵", p))
+                    .child(enter_label)
+                    .child(keycap("Esc", p))
+                    .child("Back")
+            } else if show_action_menu {
                 div()
                     .flex()
                     .items_center()
@@ -740,6 +878,7 @@ impl CutyLauncher {
                             cx.listener(|this, _, _, cx| {
                                 this.action_menu_open = false;
                                 this.action_menu_index = 0;
+                                this.action_menu_confirm_delete = false;
                                 cx.stop_propagation();
                                 cx.notify();
                             }),
@@ -795,6 +934,24 @@ impl CutyLauncher {
                 None
             };
 
+            let query_pill = self.pending_query_link.as_ref().map(|ql| {
+                div()
+                    .flex()
+                    .flex_shrink_0()
+                    .items_center()
+                    .gap_1p5()
+                    .px_2()
+                    .py_0p5()
+                    .rounded_md()
+                    .bg(rgb(p.active_row_bg))
+                    .border_1()
+                    .border_color(rgb(p.accent))
+                    .text_xs()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(p.accent))
+                    .child(ql.name.clone())
+            });
+
             div()
                 .flex()
                 .flex_col()
@@ -817,6 +974,7 @@ impl CutyLauncher {
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                         .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
                         .text_lg()
+                        .children(query_pill)
                         .child(
                             div()
                                 .flex_shrink_0()
@@ -867,10 +1025,25 @@ impl CutyLauncher {
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let p = self.palette();
+        let is_confirm_delete =
+            action == ContextAction::DeleteQuicklink && self.action_menu_confirm_delete;
+        let is_danger = action == ContextAction::DeleteQuicklink;
+        let badge_text = if is_confirm_delete {
+            "YES"
+        } else {
+            action.badge()
+        };
+        let label_text = if is_confirm_delete {
+            "Confirm Delete?"
+        } else {
+            action.label()
+        };
+
         div()
             .id(("context-action-row", idx))
             .cursor_pointer()
             .on_click(cx.listener(move |this, _, _, cx| {
+                this.action_menu_index = idx;
                 this.execute_context_action(action, cx);
             }))
             .flex()
@@ -881,18 +1054,22 @@ impl CutyLauncher {
             .py_1p5()
             .rounded_md()
             .border_1()
-            .border_color(if is_selected {
+            .border_color(if is_confirm_delete {
+                rgb(0xf87171)
+            } else if is_selected {
                 rgb(p.active_row_border)
             } else {
                 rgba(0x00000000)
             })
-            .bg(if is_selected {
+            .bg(if is_confirm_delete {
+                rgba(0xdc262655)
+            } else if is_selected {
                 rgb(p.active_row_bg)
             } else {
                 rgba(0x00000000)
             })
             .hover(move |style| {
-                if is_selected {
+                if is_selected || is_confirm_delete {
                     style
                 } else {
                     style.bg(rgba(0xffffff12))
@@ -908,40 +1085,61 @@ impl CutyLauncher {
                             .px_1p5()
                             .py_0p5()
                             .rounded_sm()
-                            .bg(rgb(p.elevated))
+                            .bg(if is_confirm_delete {
+                                rgb(0xef4444)
+                            } else {
+                                rgb(p.elevated)
+                            })
                             .border_1()
-                            .border_color(if is_selected {
+                            .border_color(if is_confirm_delete {
+                                rgb(0xf87171)
+                            } else if is_selected {
                                 rgb(p.active_row_border)
                             } else {
                                 rgb(p.subtle_border)
                             })
                             .text_xs()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(if is_selected {
+                            .text_color(if is_confirm_delete {
+                                rgb(0xffffff)
+                            } else if is_danger {
+                                rgb(0xf87171)
+                            } else if is_selected {
                                 rgb(p.accent)
                             } else {
                                 rgb(0xa1a1aa)
                             })
-                            .child(action.badge()),
+                            .child(badge_text),
                     )
                     .child(
                         div()
                             .text_xs()
-                            .font_weight(if is_selected {
+                            .font_weight(if is_selected || is_confirm_delete {
                                 FontWeight::SEMIBOLD
                             } else {
                                 FontWeight::MEDIUM
                             })
-                            .text_color(if is_selected {
+                            .text_color(if is_confirm_delete {
+                                rgb(0xffffff)
+                            } else if is_danger && is_selected {
+                                rgb(0xfca5a5)
+                            } else if is_selected {
                                 rgb(0xf4f4f5)
                             } else {
                                 rgb(0xd4d4d8)
                             })
-                            .child(action.label()),
+                            .child(label_text),
                     ),
             )
-            .child(div().text_xs().text_color(rgb(p.accent)).child(
-                if is_selected { "↵" } else { "" },
-            ))
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(if is_confirm_delete {
+                        rgb(0xffffff)
+                    } else {
+                        rgb(p.accent)
+                    })
+                    .child(if is_selected { "↵" } else { "" }),
+            )
     }
 }

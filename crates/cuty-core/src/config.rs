@@ -1,3 +1,5 @@
+use crate::quicklinks::{Quicklink, QuicklinkKind, next_quicklink_id};
+
 /// Curated dark theme presets for Cuty.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ThemePreset {
@@ -148,8 +150,8 @@ pub struct Config {
     pub backdrop: BackdropMode,
     /// Card surface opacity percentage (`40..=100`, default `80`).
     pub opacity_percent: u8,
-    /// User-defined folder shortcuts (`(name, path)`) searchable in the launcher.
-    pub folders: Vec<(String, String)>,
+    /// User-defined folder and web link quicklinks searchable in the launcher.
+    pub quicklinks: Vec<Quicklink>,
 }
 
 impl Default for Config {
@@ -161,7 +163,7 @@ impl Default for Config {
             size: SizePreset::Standard,
             backdrop: BackdropMode::Subtle,
             opacity_percent: 80,
-            folders: Vec::new(),
+            quicklinks: Vec::new(),
         }
     }
 }
@@ -201,15 +203,20 @@ impl Config {
             self.opacity_percent.clamp(40, 100),
         );
 
-        if !self.folders.is_empty() {
-            out.push_str("\n# Folder shortcuts (Name = 'C:\\path\\to\\folder')\n[folders]\n");
-            for (name, path) in &self.folders {
-                let needs_quotes = name.contains(' ') || name.contains('=');
-                if needs_quotes {
-                    out.push_str(&format!("\"{name}\" = '{path}'\n"));
-                } else {
-                    out.push_str(&format!("{name} = '{path}'\n"));
+        if !self.quicklinks.is_empty() {
+            out.push_str("\n# Custom quicklinks (folders & web links)\n");
+            for ql in &self.quicklinks {
+                out.push_str("[[quicklinks]]\n");
+                out.push_str(&format!("id = {}\n", format_toml_string(&ql.id)));
+                out.push_str(&format!("kind = \"{}\"\n", ql.kind.as_str()));
+                out.push_str(&format!("name = {}\n", format_toml_string(&ql.name)));
+                out.push_str(&format!("target = {}\n", format_toml_target(&ql.target)));
+                if !ql.aliases.is_empty() {
+                    let encoded: Vec<String> =
+                        ql.aliases.iter().map(|a| format_toml_string(a)).collect();
+                    out.push_str(&format!("aliases = [{}]\n", encoded.join(", ")));
                 }
+                out.push('\n');
             }
         }
 
@@ -217,17 +224,62 @@ impl Config {
     }
 
     pub fn from_toml(content: &str) -> Self {
+        #[derive(Clone, Copy, PartialEq, Eq)]
+        enum Section {
+            Root,
+            LegacyFolders,
+            Quicklink,
+            Other,
+        }
+
         let mut config = Self::default();
-        let mut in_folders = false;
+        let mut section = Section::Root;
+        let mut current_ql: Option<PendingQuicklink> = None;
+
+        let flush_ql = |pending: &mut Option<PendingQuicklink>, out: &mut Vec<Quicklink>| {
+            if let Some(p) = pending.take()
+                && !p.name.is_empty()
+                && !p.target.is_empty()
+            {
+                let id = if p.id.is_empty() {
+                    next_quicklink_id(out)
+                } else {
+                    p.id
+                };
+                out.push(Quicklink {
+                    id,
+                    kind: p.kind,
+                    name: p.name,
+                    target: p.target,
+                    aliases: p.aliases,
+                });
+            }
+        };
 
         for raw_line in content.lines() {
             let trimmed = raw_line.trim();
             if trimmed.is_empty() || trimmed.starts_with('#') {
                 continue;
             }
+            if trimmed.starts_with("[[") && trimmed.ends_with("]]") {
+                flush_ql(&mut current_ql, &mut config.quicklinks);
+                let name = trimmed[2..trimmed.len() - 2].trim();
+                if name.eq_ignore_ascii_case("quicklinks") {
+                    section = Section::Quicklink;
+                    current_ql = Some(PendingQuicklink::default());
+                } else {
+                    section = Section::Other;
+                }
+                continue;
+            }
             if trimmed.starts_with('[') && trimmed.ends_with(']') {
-                let section = trimmed[1..trimmed.len() - 1].trim();
-                in_folders = section.eq_ignore_ascii_case("folders");
+                flush_ql(&mut current_ql, &mut config.quicklinks);
+                let name = trimmed[1..trimmed.len() - 1].trim();
+                section = if name.eq_ignore_ascii_case("folders") {
+                    Section::LegacyFolders
+                } else {
+                    Section::Other
+                };
                 continue;
             }
 
@@ -238,12 +290,36 @@ impl Config {
             let key = raw_key.trim().trim_matches('"').trim_matches('\'');
             let val_trimmed = raw_val.trim();
 
-            if in_folders {
-                let path = parse_toml_string(val_trimmed);
-                if !key.is_empty() && !path.is_empty() {
-                    config.folders.push((key.to_owned(), path));
+            match section {
+                Section::LegacyFolders => {
+                    let path = parse_toml_string(val_trimmed);
+                    if !key.is_empty() && !path.is_empty() {
+                        let id = next_quicklink_id(&config.quicklinks);
+                        config.quicklinks.push(Quicklink {
+                            id,
+                            kind: QuicklinkKind::Folder,
+                            name: key.to_owned(),
+                            target: path,
+                            aliases: Vec::new(),
+                        });
+                    }
+                    continue;
                 }
-                continue;
+                Section::Quicklink => {
+                    if let Some(ql) = current_ql.as_mut() {
+                        match key {
+                            "id" => ql.id = parse_toml_string(val_trimmed),
+                            "kind" => ql.kind = QuicklinkKind::parse(&parse_toml_string(val_trimmed)),
+                            "name" => ql.name = parse_toml_string(val_trimmed),
+                            "target" => ql.target = parse_toml_string(val_trimmed),
+                            "aliases" => ql.aliases = parse_toml_string_array(val_trimmed),
+                            _ => {}
+                        }
+                    }
+                    continue;
+                }
+                Section::Other => continue,
+                Section::Root => {}
             }
 
             let val = parse_toml_string(val_trimmed);
@@ -272,15 +348,44 @@ impl Config {
                 _ => {}
             }
         }
+        flush_ql(&mut current_ql, &mut config.quicklinks);
         config
+    }
+}
+
+#[derive(Default)]
+struct PendingQuicklink {
+    id: String,
+    kind: QuicklinkKind,
+    name: String,
+    target: String,
+    aliases: Vec<String>,
+}
+
+fn format_toml_string(s: &str) -> String {
+    let escaped = s.replace('\\', "\\\\").replace('"', "\\\"");
+    format!("\"{escaped}\"")
+}
+
+fn format_toml_target(s: &str) -> String {
+    if !s.contains('\'') {
+        format!("'{s}'")
+    } else {
+        format_toml_string(s)
     }
 }
 
 fn strip_inline_comment(line: &str) -> &str {
     let mut in_single = false;
     let mut in_double = false;
+    let mut escaped = false;
     for (idx, ch) in line.char_indices() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
         match ch {
+            '\\' if in_double => escaped = true,
             '\'' if !in_double => in_single = !in_single,
             '"' if !in_single => in_double = !in_double,
             '#' if !in_single && !in_double => return line[..idx].trim_end(),
@@ -291,12 +396,83 @@ fn strip_inline_comment(line: &str) -> &str {
 }
 
 fn parse_toml_string(raw: &str) -> String {
-    if raw.len() >= 2 && raw.starts_with('\'') && raw.ends_with('\'') {
-        raw[1..raw.len() - 1].to_owned()
-    } else if raw.len() >= 2 && raw.starts_with('"') && raw.ends_with('"') {
-        raw[1..raw.len() - 1].replace("\\\\", "\\")
+    let trimmed = raw.trim();
+    if trimmed.len() >= 2 && trimmed.starts_with('\'') && trimmed.ends_with('\'') {
+        trimmed[1..trimmed.len() - 1].to_owned()
+    } else if trimmed.len() >= 2 && trimmed.starts_with('"') && trimmed.ends_with('"') {
+        let inner = &trimmed[1..trimmed.len() - 1];
+        let mut out = String::with_capacity(inner.len());
+        let mut chars = inner.chars();
+        while let Some(ch) = chars.next() {
+            if ch == '\\' {
+                match chars.next() {
+                    Some('\\') => out.push('\\'),
+                    Some('"') => out.push('"'),
+                    Some('n') => out.push('\n'),
+                    Some('t') => out.push('\t'),
+                    Some(other) => {
+                        out.push('\\');
+                        out.push(other);
+                    }
+                    None => out.push('\\'),
+                }
+            } else {
+                out.push(ch);
+            }
+        }
+        out
     } else {
-        raw.to_owned()
+        trimmed.to_owned()
     }
+}
+
+fn parse_toml_string_array(raw: &str) -> Vec<String> {
+    let trimmed = raw.trim();
+    let inner = trimmed
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .unwrap_or(trimmed);
+
+    let mut items = Vec::new();
+    let mut current = String::new();
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut escaped = false;
+
+    for ch in inner.chars() {
+        if escaped {
+            current.push(ch);
+            escaped = false;
+            continue;
+        }
+        match ch {
+            '\\' if in_double => {
+                current.push(ch);
+                escaped = true;
+            }
+            '\'' if !in_double => {
+                in_single = !in_single;
+                current.push(ch);
+            }
+            '"' if !in_single => {
+                in_double = !in_double;
+                current.push(ch);
+            }
+            ',' if !in_single && !in_double => {
+                let parsed = parse_toml_string(&current);
+                if !parsed.is_empty() {
+                    items.push(parsed);
+                }
+                current.clear();
+            }
+            _ => current.push(ch),
+        }
+    }
+
+    let parsed = parse_toml_string(&current);
+    if !parsed.is_empty() {
+        items.push(parsed);
+    }
+    items
 }
 

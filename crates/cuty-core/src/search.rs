@@ -3,6 +3,7 @@ use std::collections::HashMap;
 use std::sync::OnceLock;
 
 use crate::currency::DollarRates;
+use crate::quicklinks::{expand_quicklink_url, link_subtitle};
 use crate::{ItemAction, LauncherItem, ResolvedEntry, calc, color, currency, symbols, timer};
 
 /// Tracks how often each item id has been launched so frequent apps rank higher.
@@ -55,86 +56,117 @@ pub struct MatchResult<'a> {
 }
 
 /// Built-in Cuty commands searchable directly alongside applications (cached once).
-fn builtin_commands() -> &'static [LauncherItem; 13] {
-    static COMMANDS: OnceLock<[LauncherItem; 13]> = OnceLock::new();
+fn builtin_commands() -> &'static [LauncherItem; 14] {
+    static COMMANDS: OnceLock<[LauncherItem; 14]> = OnceLock::new();
     COMMANDS.get_or_init(|| [
+        LauncherItem {
+            id: "cmd:quicklink:create".into(),
+            title: "Create Quicklink".into(),
+            subtitle: "Add custom folder or web link".into(),
+            aliases: vec![
+                "new quicklink".into(),
+                "add quicklink".into(),
+                "add folder".into(),
+                "add link".into(),
+                "nuevo quicklink".into(),
+            ],
+            action: ItemAction::CreateQuicklink,
+        },
+        LauncherItem {
+            id: "cmd:quicklink:manage".into(),
+            title: "Manage Quicklinks".into(),
+            subtitle: "Edit or delete folders & links".into(),
+            aliases: vec![
+                "quicklinks".into(),
+                "folders".into(),
+                "links".into(),
+                "carpetas".into(),
+            ],
+            action: ItemAction::ManageQuicklinks,
+        },
         LauncherItem {
             id: "cmd:timer".into(),
             title: "Timer".into(),
             subtitle: "Countdown · e.g. timer 5m".into(),
+            aliases: Vec::new(),
             action: ItemAction::OpenTimer,
         },
         LauncherItem {
             id: "cmd:stopwatch".into(),
             title: "Stopwatch".into(),
             subtitle: "Elapsed time & laps".into(),
+            aliases: Vec::new(),
             action: ItemAction::OpenStopwatch,
         },
         LauncherItem {
             id: "cmd:clipboard".into(),
             title: "Clipboard History".into(),
             subtitle: "Search recent copied items".into(),
+            aliases: Vec::new(),
             action: ItemAction::OpenClipboard,
         },
         LauncherItem {
             id: "cmd:colorpicker".into(),
             title: "Color Picker".into(),
             subtitle: "Pick screen pixel · HEX / RGB / HSL".into(),
+            aliases: Vec::new(),
             action: ItemAction::PickScreenColor,
         },
         LauncherItem {
             id: "cmd:qr".into(),
             title: "Scan Screen QR Code".into(),
             subtitle: "Decode QR codes visible on screen".into(),
+            aliases: Vec::new(),
             action: ItemAction::ScanScreenQr,
         },
         LauncherItem {
             id: "cmd:screenshot".into(),
             title: "Screenshot to Clipboard".into(),
             subtitle: "Capture screen · Copy image".into(),
+            aliases: Vec::new(),
             action: ItemAction::CaptureScreenshot,
         },
         LauncherItem {
             id: "cmd:sysmon".into(),
             title: "System Resource Monitor".into(),
             subtitle: "Live CPU, RAM & top processes".into(),
+            aliases: Vec::new(),
             action: ItemAction::OpenSystemMonitor,
         },
         LauncherItem {
             id: "cmd:settings".into(),
             title: "Cuty Settings".into(),
             subtitle: "Theme, window size & startup".into(),
+            aliases: Vec::new(),
             action: ItemAction::OpenSettings,
         },
         LauncherItem {
             id: "cmd:bluetooth".into(),
             title: "Toggle Bluetooth".into(),
             subtitle: "System · On / Off".into(),
+            aliases: Vec::new(),
             action: ItemAction::ToggleBluetooth,
         },
         LauncherItem {
             id: "cmd:mute".into(),
             title: "Toggle Mute / Unmute".into(),
             subtitle: "Audio · System volume".into(),
+            aliases: Vec::new(),
             action: ItemAction::ToggleMute,
         },
         LauncherItem {
             id: "cmd:config".into(),
             title: "Open Config File".into(),
             subtitle: "Edit config.toml".into(),
+            aliases: Vec::new(),
             action: ItemAction::OpenConfig,
         },
         LauncherItem {
             id: "cmd:reload".into(),
             title: "Reload Apps".into(),
             subtitle: "Command".into(),
+            aliases: Vec::new(),
             action: ItemAction::ReloadApps,
-        },
-        LauncherItem {
-            id: "cmd:quit".into(),
-            title: "Quit Cuty".into(),
-            subtitle: "Command".into(),
-            action: ItemAction::Quit,
         },
     ])
 }
@@ -175,6 +207,31 @@ pub fn resolve_query(
         }];
     }
 
+    // 1b. Dynamic `{query}` quicklink prefix search (e.g. `yt lofi hip hop` or `youtube rust`).
+    if let Some((trigger, raw_arg)) = trimmed.split_once(char::is_whitespace) {
+        let arg = raw_arg.trim();
+        if !trigger.is_empty() && !arg.is_empty() {
+            for item in apps {
+                if let ItemAction::PromptQuicklinkQuery { id, name, template } = &item.action {
+                    let matches_trigger = item.title.eq_ignore_ascii_case(trigger)
+                        || item.aliases.iter().any(|a| a.eq_ignore_ascii_case(trigger));
+                    if matches_trigger {
+                        entries.push(ResolvedEntry {
+                            item: LauncherItem {
+                                id: id.clone(),
+                                title: format!("Search {name} for \"{arg}\""),
+                                subtitle: link_subtitle(template),
+                                aliases: Vec::new(),
+                                action: ItemAction::OpenUrl(expand_quicklink_url(template, arg)),
+                            },
+                            matched_indices: Vec::new(),
+                        });
+                    }
+                }
+            }
+        }
+    }
+
     // 2. Live inline calculator always takes the top slot when the query is valid math.
     if let Some(result) = calc::evaluate_expression(trimmed, true) {
         entries.push(ResolvedEntry {
@@ -182,6 +239,7 @@ pub fn resolve_query(
                 id: format!("calc:{result}"),
                 title: format!("= {result}"),
                 subtitle: "Copy result".to_owned(),
+                aliases: Vec::new(),
                 action: ItemAction::CopyToClipboard(result),
             },
             matched_indices: Vec::new(),
@@ -218,7 +276,7 @@ pub fn resolve_query(
     let mut ranked: Vec<(i32, ResolvedEntry)> = Vec::with_capacity(16);
 
     for item in apps.iter().chain(commands.iter()) {
-        if let Some((score, matched_indices)) = score_match(&item.title, &query_chars) {
+        if let Some((score, matched_indices)) = score_item(item, &query_chars) {
             ranked.push((
                 score + usage_boost(usage.launch_count(&item.id)),
                 ResolvedEntry {
@@ -265,6 +323,7 @@ fn google_search_item(query: &str) -> LauncherItem {
         id: format!("web:google:{query}"),
         title: format!("Search Google for \"{query}\""),
         subtitle: "Web Search · Google".to_owned(),
+        aliases: Vec::new(),
         action: ItemAction::OpenUrl(format!("https://www.google.com/search?q={encoded}")),
     }
 }
@@ -320,7 +379,7 @@ pub fn fuzzy_search<'a>(
     let mut results: Vec<MatchResult<'a>> = items
         .iter()
         .filter_map(|item| {
-            score_match(&item.title, &query_chars).map(|(score, matched_indices)| MatchResult {
+            score_item(item, &query_chars).map(|(score, matched_indices)| MatchResult {
                 item,
                 score: score + usage_boost(usage.launch_count(&item.id)),
                 matched_indices,
@@ -357,6 +416,21 @@ fn cmp_ignore_case(a: &str, b: &str) -> Ordering {
             (Some(_), None) => return Ordering::Greater,
         }
     }
+}
+
+/// Matches an item against its primary title and any invisible aliases, returning the best score.
+/// Character highlight indices are only returned when the primary title matched best.
+fn score_item(item: &LauncherItem, query_chars: &[char]) -> Option<(i32, Vec<usize>)> {
+    let mut best = score_match(&item.title, query_chars);
+    for alias in &item.aliases {
+        if let Some((alias_score, _)) = score_match(alias, query_chars) {
+            let beats_best = best.as_ref().is_none_or(|(s, _)| alias_score > *s);
+            if beats_best {
+                best = Some((alias_score, Vec::new()));
+            }
+        }
+    }
+    best
 }
 
 /// Streaming fuzzy scorer that avoids allocating a `Vec<char>` for the title.

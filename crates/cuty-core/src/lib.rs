@@ -4,11 +4,17 @@ pub mod color;
 pub mod config;
 pub mod currency;
 pub mod input;
+pub mod quicklinks;
 pub mod search;
 pub mod symbols;
 pub mod timer;
 
 pub use config::{BackdropMode, Config, SizePreset, ThemePreset};
+pub use quicklinks::{
+    Quicklink, QuicklinkKind, default_name_for_target, expand_quicklink_url, format_aliases,
+    link_subtitle, next_quicklink_id, normalize_target, normalize_url, parse_aliases,
+    quicklink_home_url,
+};
 pub use search::{MatchResult, UsageStats, fuzzy_search, percent_encode, resolve_query};
 
 /// Action executed when the user presses `Enter` on a launcher item.
@@ -30,10 +36,16 @@ pub enum ItemAction {
         label: Option<String>,
     },
     OpenStopwatch,
+    CreateQuicklink,
+    ManageQuicklinks,
+    PromptQuicklinkQuery {
+        id: String,
+        name: String,
+        template: String,
+    },
     OpenSettings,
     OpenConfig,
     ReloadApps,
-    Quit,
 }
 
 /// A searchable entry displayed in the launcher results list.
@@ -42,6 +54,7 @@ pub struct LauncherItem {
     pub id: String,
     pub title: String,
     pub subtitle: String,
+    pub aliases: Vec<String>,
     pub action: ItemAction,
 }
 
@@ -64,24 +77,28 @@ mod tests {
                 id: "vscode".into(),
                 title: "Visual Studio Code".into(),
                 subtitle: "Application".into(),
+                aliases: Vec::new(),
                 action: ItemAction::Launch("vscode".into()),
             },
             LauncherItem {
                 id: "terminal".into(),
                 title: "Windows Terminal".into(),
                 subtitle: "Application".into(),
+                aliases: Vec::new(),
                 action: ItemAction::Launch("terminal".into()),
             },
             LauncherItem {
                 id: "calc".into(),
                 title: "Calculator".into(),
                 subtitle: "Application".into(),
+                aliases: Vec::new(),
                 action: ItemAction::Launch("calc".into()),
             },
             LauncherItem {
                 id: "chrome".into(),
                 title: "Google Chrome".into(),
                 subtitle: "Application".into(),
+                aliases: Vec::new(),
                 action: ItemAction::Launch("chrome".into()),
             },
         ]
@@ -134,12 +151,14 @@ mod tests {
                 id: "loose".into(),
                 title: "Cloud One Drive Editor".into(),
                 subtitle: "Application".into(),
+                aliases: Vec::new(),
                 action: ItemAction::Launch("loose".into()),
             },
             LauncherItem {
                 id: "prefix".into(),
                 title: "Code".into(),
                 subtitle: "Application".into(),
+                aliases: Vec::new(),
                 action: ItemAction::Launch("prefix".into()),
             },
         ];
@@ -162,6 +181,7 @@ mod tests {
             id: "config".into(),
             title: "Configuración".into(),
             subtitle: "System".into(),
+            aliases: Vec::new(),
             action: ItemAction::Launch("config".into()),
         }];
 
@@ -169,6 +189,56 @@ mod tests {
         assert_eq!(fuzzy_search(&items, "cón", &empty).len(), 1);
         assert_eq!(fuzzy_search(&items, "ción", &empty).len(), 1);
         assert_eq!(fuzzy_search(&items, "cion", &empty).len(), 0);
+    }
+
+    #[test]
+    fn matches_quicklinks_by_alias_without_leaking_indices() {
+        let ql = Quicklink {
+            id: "ql:1".into(),
+            kind: QuicklinkKind::Folder,
+            name: "Projects".into(),
+            target: r"C:\Users\Dardo\Documents\projects".into(),
+            aliases: vec!["repo".into(), "codigo".into()],
+        };
+        let items = vec![ql.to_launcher_item()];
+        let empty = UsageStats::default();
+
+        let by_alias = resolve_query(&items, "repo", &empty, None);
+        assert_eq!(by_alias[0].item.id, "ql:1");
+        assert!(by_alias[0].matched_indices.is_empty());
+
+        let by_title = resolve_query(&items, "proj", &empty, None);
+        assert_eq!(by_title[0].item.id, "ql:1");
+        assert_eq!(by_title[0].matched_indices, vec![0, 1, 2, 3]);
+    }
+
+    #[test]
+    fn resolves_dynamic_query_quicklinks_inline_and_standalone() {
+        let ql = Quicklink {
+            id: "ql:yt".into(),
+            kind: QuicklinkKind::Link,
+            name: "YouTube".into(),
+            target: "https://www.youtube.com/results?search_query={query}".into(),
+            aliases: vec!["yt".into()],
+        };
+        let items = vec![ql.to_launcher_item()];
+        let empty = UsageStats::default();
+
+        let inline = resolve_query(&items, "yt lofi hip hop", &empty, None);
+        assert_eq!(inline[0].item.id, "ql:yt");
+        assert_eq!(
+            inline[0].item.action,
+            ItemAction::OpenUrl(
+                "https://www.youtube.com/results?search_query=lofi+hip+hop".into()
+            )
+        );
+
+        let standalone = resolve_query(&items, "yt", &empty, None);
+        assert_eq!(standalone[0].item.id, "ql:yt");
+        assert!(matches!(
+            standalone[0].item.action,
+            ItemAction::PromptQuicklinkQuery { .. }
+        ));
     }
 
     #[test]
@@ -180,16 +250,43 @@ mod tests {
             size: SizePreset::Large,
             backdrop: BackdropMode::Strong,
             opacity_percent: 65,
-            folders: vec![
-                (
-                    "Projects".to_owned(),
-                    "C:\\Users\\Dardo\\Documents\\projects".to_owned(),
-                ),
-                ("My Docs".to_owned(), "C:\\Users\\Dardo\\Documents".to_owned()),
+            quicklinks: vec![
+                Quicklink {
+                    id: "ql:1".to_owned(),
+                    kind: QuicklinkKind::Folder,
+                    name: "Projects".to_owned(),
+                    target: "C:\\Users\\Dardo\\Documents\\projects".to_owned(),
+                    aliases: vec!["proj".to_owned(), "dev".to_owned()],
+                },
+                Quicklink {
+                    id: "ql:2".to_owned(),
+                    kind: QuicklinkKind::Link,
+                    name: "GitHub".to_owned(),
+                    target: "https://github.com".to_owned(),
+                    aliases: vec!["gh".to_owned()],
+                },
             ],
         };
         let parsed = Config::from_toml(&cfg.to_toml());
         assert_eq!(parsed, cfg);
+    }
+
+    #[test]
+    fn config_migrates_legacy_folders_section() {
+        let legacy = "\
+hotkey = \"Alt+Space\"\n\
+[folders]\n\
+Projects = 'C:\\Users\\Dardo\\Documents\\projects'\n\
+\"My Docs\" = 'C:\\Users\\Dardo\\Documents'\n";
+        let parsed = Config::from_toml(legacy);
+        assert_eq!(parsed.quicklinks.len(), 2);
+        assert_eq!(parsed.quicklinks[0].kind, QuicklinkKind::Folder);
+        assert_eq!(parsed.quicklinks[0].name, "Projects");
+        assert_eq!(
+            parsed.quicklinks[0].target,
+            "C:\\Users\\Dardo\\Documents\\projects"
+        );
+        assert_eq!(parsed.quicklinks[1].name, "My Docs");
     }
 
     #[test]

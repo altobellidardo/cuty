@@ -115,7 +115,7 @@ pub fn render_row_icon(
             .into_any_element();
     }
 
-    if matches!(item.action, ItemAction::OpenUrl(_)) {
+    if matches!(item.action, ItemAction::OpenUrl(_)) && item.id.starts_with("web:google:") {
         return img(google_g_icon())
             .size(px(18.0))
             .flex_shrink_0()
@@ -128,7 +128,7 @@ pub fn render_row_icon(
         ItemAction::CopyToClipboard(_) => "✦".to_owned(),
         ItemAction::ToggleBluetooth => "ᛒ".to_owned(),
         ItemAction::ToggleMute => "♪".to_owned(),
-        ItemAction::OpenUrl(_) => "G".to_owned(),
+        ItemAction::OpenUrl(_) | ItemAction::PromptQuicklinkQuery { .. } => "↗".to_owned(),
         ItemAction::PickScreenColor => "◉".to_owned(),
         ItemAction::ScanScreenQr => "⊞".to_owned(),
         ItemAction::CaptureScreenshot => "▣".to_owned(),
@@ -137,8 +137,11 @@ pub fn render_row_icon(
         ItemAction::OpenTimer | ItemAction::StartTimer { .. } | ItemAction::OpenStopwatch => {
             "⏱".to_owned()
         }
+        ItemAction::CreateQuicklink => "+".to_owned(),
+        ItemAction::ManageQuicklinks => "≡".to_owned(),
         ItemAction::OpenSettings => "⚙".to_owned(),
-        ItemAction::OpenConfig | ItemAction::ReloadApps | ItemAction::Quit => "⌘".to_owned(),
+        ItemAction::OpenConfig | ItemAction::ReloadApps => "⌘".to_owned(),
+        ItemAction::Launch(_) if item.id.starts_with("ql:") => "▤".to_owned(),
         ItemAction::Launch(_) => item
             .title
             .chars()
@@ -171,15 +174,19 @@ pub fn enter_action_label(entry: Option<&ResolvedEntry>) -> &'static str {
         | ItemAction::OpenClipboard
         | ItemAction::OpenTimer
         | ItemAction::OpenStopwatch
-        | ItemAction::OpenSystemMonitor => "Open",
+        | ItemAction::OpenSystemMonitor
+        | ItemAction::ManageQuicklinks => "Open",
+        ItemAction::CreateQuicklink => "Create",
         ItemAction::StartTimer { .. } => "Start",
         ItemAction::PickScreenColor => "Pick",
         ItemAction::ScanScreenQr => "Scan",
         ItemAction::CaptureScreenshot => "Capture",
         ItemAction::CopyToClipboard(_) => "Copy",
-        ItemAction::OpenUrl(_) => "Search",
+        ItemAction::OpenUrl(_) if entry.item.id.starts_with("web:google:") => "Search",
+        ItemAction::OpenUrl(_) => "Open",
+        ItemAction::PromptQuicklinkQuery { .. } => "Search",
         ItemAction::ToggleBluetooth | ItemAction::ToggleMute => "Toggle",
-        ItemAction::OpenConfig | ItemAction::ReloadApps | ItemAction::Quit => "Run",
+        ItemAction::OpenConfig | ItemAction::ReloadApps => "Run",
     }
 }
 

@@ -10,16 +10,16 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use cuty_core::{
-    BackdropMode, Config, ItemAction, LauncherItem, ResolvedEntry, SizePreset, ThemePreset,
-    UsageStats, clipboard::ClipboardHistory, color::RgbColor, currency::DollarRates,
-    input::TextInput, resolve_query,
+    BackdropMode, Config, ItemAction, LauncherItem, Quicklink, QuicklinkKind, ResolvedEntry,
+    SizePreset, ThemePreset, UsageStats, clipboard::ClipboardHistory, color::RgbColor,
+    currency::DollarRates, expand_quicklink_url, input::TextInput, resolve_query,
 };
 use cuty_platform::{
     BackgroundEvent, BluetoothState, capture_screen_to_clipboard, cleanup_backdrop, cleanup_tray,
     config_path, configure_launcher_window, copy_to_clipboard, discover_apps, get_bluetooth_state,
     hide_window, icons::load_or_extract_icons, launch_target, launch_target_as_admin,
-    load_clipboard_history, load_or_create_config, load_usage_stats, open_file_location,
-    pick_screen_color_blocking,
+    load_clipboard_history, load_or_create_config, load_or_fetch_favicons, load_usage_stats,
+    open_file_location, open_in_terminal, pick_screen_color_blocking,
     qr::{DetectedQr, scan_screen_qr_codes},
     rates::{load_cached_rates, refresh_rates_if_stale},
     read_from_clipboard, resize_and_center_window, resolve_target_path, save_clipboard_history,
@@ -32,6 +32,7 @@ use cuty_platform::{
 };
 use gpui::*;
 use crate::theme::*;
+use crate::views::quicklinks::{FormReturnTarget, QuicklinkFormState, QuicklinkManagerState};
 use crate::views::timer::{ClockState, ClockTab};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -42,32 +43,55 @@ enum ViewMode {
     ColorResult,
     QrResult,
     Timer,
+    QuicklinkForm,
+    QuicklinkManager,
     Settings,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ContextAction {
+    Open,
+    OpenInTerminal,
+    EditQuicklink,
+    DeleteQuicklink,
     RunAsAdmin,
     OpenLocation,
     CopyPath,
+    CopyUrl,
 }
 
 impl ContextAction {
     pub(crate) fn label(self) -> &'static str {
         match self {
+            Self::Open => "Open",
+            Self::OpenInTerminal => "Open in Terminal",
+            Self::EditQuicklink => "Edit Quicklink",
+            Self::DeleteQuicklink => "Delete Quicklink",
             Self::RunAsAdmin => "Run as Administrator",
             Self::OpenLocation => "Open File Location",
             Self::CopyPath => "Copy Path",
+            Self::CopyUrl => "Copy URL",
         }
     }
 
     pub(crate) fn badge(self) -> &'static str {
         match self {
+            Self::Open => "OPN",
+            Self::OpenInTerminal => "TRM",
+            Self::EditQuicklink => "EDT",
+            Self::DeleteQuicklink => "DEL",
             Self::RunAsAdmin => "UAC",
             Self::OpenLocation => "DIR",
-            Self::CopyPath => "CPY",
+            Self::CopyPath | Self::CopyUrl => "CPY",
         }
     }
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct PendingQueryLink {
+    pub id: String,
+    pub name: String,
+    pub template: String,
 }
 
 struct CutyLauncher {
@@ -96,10 +120,14 @@ struct CutyLauncher {
     scroll_offset: usize,
     action_menu_open: bool,
     action_menu_index: usize,
+    action_menu_confirm_delete: bool,
     cursor_visible: bool,
     settings_scroll: ScrollHandle,
     error_message: Option<String>,
     clock: ClockState,
+    pending_query_link: Option<PendingQueryLink>,
+    quicklink_form: QuicklinkFormState,
+    quicklink_manager: QuicklinkManagerState,
     _blink_task: Option<Task<()>>,
     _sysmon_task: Option<Task<()>>,
     _clock_tick_task: Option<Task<()>>,
@@ -123,7 +151,7 @@ impl CutyLauncher {
         }
 
         let mut items = discover_apps();
-        merge_folder_shortcuts(&mut items, &config.folders);
+        merge_quicklinks(&mut items, &config.quicklinks);
         let usage = load_usage_stats();
         let rates = load_cached_rates();
         let mut clipboard = load_clipboard_history();
@@ -156,12 +184,22 @@ impl CutyLauncher {
                 _ => None,
             })
             .collect();
+        let favicon_targets: Vec<(String, String)> = config
+            .quicklinks
+            .iter()
+            .filter(|q| q.kind == QuicklinkKind::Link)
+            .map(|q| (q.id.clone(), q.target.clone()))
+            .collect();
 
-        // Extract/load 32x32 PNG icons asynchronously on a background thread (0ms startup delay).
+        // Extract/load 32x32 PNG icons and cached link favicons asynchronously (0ms startup delay).
         cx.spawn(async move |this, cx| {
             let loaded = cx
                 .background_executor()
-                .spawn(async move { load_or_extract_icons(&icon_targets) })
+                .spawn(async move {
+                    let mut icons = load_or_extract_icons(&icon_targets);
+                    icons.extend(load_or_fetch_favicons(&favicon_targets));
+                    icons
+                })
                 .await;
             let _ = this.update(cx, |launcher, cx| {
                 launcher.icons = loaded;
@@ -171,7 +209,8 @@ impl CutyLauncher {
         .detach();
 
         let activation_sub = cx.observe_window_activation(window, |this, window, cx| {
-            if !window.is_window_active() && this.is_visible {
+            if !window.is_window_active() && this.is_visible && !this.quicklink_form.picking_folder
+            {
                 this.hide(cx);
             }
         });
@@ -259,10 +298,14 @@ impl CutyLauncher {
             scroll_offset: 0,
             action_menu_open: false,
             action_menu_index: 0,
+            action_menu_confirm_delete: false,
             cursor_visible: true,
             settings_scroll: ScrollHandle::new(),
             error_message,
             clock: ClockState::default(),
+            pending_query_link: None,
+            quicklink_form: QuicklinkFormState::default(),
+            quicklink_manager: QuicklinkManagerState::default(),
             _blink_task: None,
             _sysmon_task: None,
             _clock_tick_task: None,
@@ -295,7 +338,13 @@ impl CutyLauncher {
                     .await;
                 let Ok(()) = this.update(cx, |launcher, cx| {
                     if launcher.is_visible
-                        && matches!(launcher.view_mode, ViewMode::Launcher | ViewMode::Clipboard)
+                        && matches!(
+                            launcher.view_mode,
+                            ViewMode::Launcher
+                                | ViewMode::Clipboard
+                                | ViewMode::QuicklinkForm
+                                | ViewMode::QuicklinkManager
+                        )
                     {
                         launcher.cursor_visible = !launcher.cursor_visible;
                         cx.notify();
@@ -417,6 +466,8 @@ impl CutyLauncher {
         self.view_mode = ViewMode::Launcher;
         self.action_menu_open = false;
         self.action_menu_index = 0;
+        self.action_menu_confirm_delete = false;
+        self.pending_query_link = None;
         self._blink_task = None;
         self._sysmon_task = None;
         self._clock_tick_task = None;
@@ -438,6 +489,8 @@ impl CutyLauncher {
         self.view_mode = ViewMode::Launcher;
         self.action_menu_open = false;
         self.action_menu_index = 0;
+        self.action_menu_confirm_delete = false;
+        self.pending_query_link = None;
         self.input.clear();
         self.error_message = None;
         self.cursor_visible = true;
@@ -464,7 +517,7 @@ impl CutyLauncher {
     fn reload_apps(&mut self, cx: &mut Context<Self>) {
         self.config = load_or_create_config();
         let mut items = discover_apps();
-        merge_folder_shortcuts(&mut items, &self.config.folders);
+        merge_quicklinks(&mut items, &self.config.quicklinks);
         self.items = items;
         self.input.clear();
         self.recompute_matches();
@@ -477,11 +530,22 @@ impl CutyLauncher {
                 _ => None,
             })
             .collect();
+        let favicon_targets: Vec<(String, String)> = self
+            .config
+            .quicklinks
+            .iter()
+            .filter(|q| q.kind == QuicklinkKind::Link)
+            .map(|q| (q.id.clone(), q.target.clone()))
+            .collect();
 
         cx.spawn(async move |this, cx| {
             let loaded = cx
                 .background_executor()
-                .spawn(async move { load_or_extract_icons(&icon_targets) })
+                .spawn(async move {
+                    let mut icons = load_or_extract_icons(&icon_targets);
+                    icons.extend(load_or_fetch_favicons(&favicon_targets));
+                    icons
+                })
                 .await;
             let _ = this.update(cx, |launcher, cx| {
                 launcher.icons = loaded;
@@ -491,6 +555,47 @@ impl CutyLauncher {
         .detach();
 
         cx.notify();
+    }
+
+    pub(crate) fn sync_quicklinks_into_items(&mut self, cx: &mut Context<Self>) {
+        self.items.retain(|item| !item.id.starts_with("ql:"));
+        merge_quicklinks(&mut self.items, &self.config.quicklinks);
+
+        // Clear cached quicklink icons so edited targets/domains refresh cleanly.
+        self.icons.retain(|id, _| !id.starts_with("ql:"));
+
+        let folder_icon_targets: Vec<(String, String)> = self
+            .config
+            .quicklinks
+            .iter()
+            .filter(|q| q.kind == QuicklinkKind::Folder)
+            .map(|q| (q.id.clone(), q.target.clone()))
+            .collect();
+        let favicon_targets: Vec<(String, String)> = self
+            .config
+            .quicklinks
+            .iter()
+            .filter(|q| q.kind == QuicklinkKind::Link)
+            .map(|q| (q.id.clone(), q.target.clone()))
+            .collect();
+
+        if !folder_icon_targets.is_empty() || !favicon_targets.is_empty() {
+            cx.spawn(async move |this, cx| {
+                let loaded = cx
+                    .background_executor()
+                    .spawn(async move {
+                        let mut icons = load_or_extract_icons(&folder_icon_targets);
+                        icons.extend(load_or_fetch_favicons(&favicon_targets));
+                        icons
+                    })
+                    .await;
+                let _ = this.update(cx, |launcher, cx| {
+                    launcher.icons.extend(loaded);
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
     }
 
     fn recompute_matches(&mut self) {
@@ -504,12 +609,37 @@ impl CutyLauncher {
         self.scroll_offset = 0;
         self.action_menu_open = false;
         self.action_menu_index = 0;
+        self.action_menu_confirm_delete = false;
     }
 
     pub(crate) fn selected_context_actions(&self) -> Vec<ContextAction> {
         let Some(entry) = self.matches.get(self.selected_index) else {
             return Vec::new();
         };
+
+        if let Some(ql) = self
+            .config
+            .quicklinks
+            .iter()
+            .find(|q| q.id == entry.item.id)
+        {
+            return match ql.kind {
+                QuicklinkKind::Folder => vec![
+                    ContextAction::Open,
+                    ContextAction::OpenInTerminal,
+                    ContextAction::EditQuicklink,
+                    ContextAction::CopyPath,
+                    ContextAction::DeleteQuicklink,
+                ],
+                QuicklinkKind::Link => vec![
+                    ContextAction::Open,
+                    ContextAction::EditQuicklink,
+                    ContextAction::CopyUrl,
+                    ContextAction::DeleteQuicklink,
+                ],
+            };
+        }
+
         let ItemAction::Launch(target) = &entry.item.action else {
             return Vec::new();
         };
@@ -528,19 +658,54 @@ impl CutyLauncher {
     }
 
     pub(crate) fn execute_context_action(&mut self, action: ContextAction, cx: &mut Context<Self>) {
-        self.action_menu_open = false;
-        self.action_menu_index = 0;
-
         let Some(entry) = self.matches.get(self.selected_index).cloned() else {
+            self.action_menu_open = false;
+            self.action_menu_index = 0;
+            self.action_menu_confirm_delete = false;
             cx.notify();
             return;
         };
-        let ItemAction::Launch(target) = entry.item.action else {
+
+        if action == ContextAction::DeleteQuicklink {
+            if !self.action_menu_confirm_delete {
+                self.action_menu_confirm_delete = true;
+                cx.notify();
+                return;
+            }
+            self.action_menu_open = false;
+            self.action_menu_index = 0;
+            self.action_menu_confirm_delete = false;
+            self.delete_quicklink_by_id(&entry.item.id, cx);
             cx.notify();
             return;
+        }
+
+        self.action_menu_open = false;
+        self.action_menu_index = 0;
+        self.action_menu_confirm_delete = false;
+
+        if action == ContextAction::EditQuicklink {
+            self.open_edit_quicklink(&entry.item.id, FormReturnTarget::Launcher, cx);
+            return;
+        }
+
+        if action == ContextAction::Open {
+            self.execute_index(self.selected_index, cx);
+            return;
+        }
+
+        let target = match &entry.item.action {
+            ItemAction::Launch(t)
+            | ItemAction::OpenUrl(t)
+            | ItemAction::PromptQuicklinkQuery { template: t, .. } => t.clone(),
+            _ => {
+                cx.notify();
+                return;
+            }
         };
 
         let result = match action {
+            ContextAction::OpenInTerminal => open_in_terminal(&target),
             ContextAction::RunAsAdmin => {
                 let res = launch_target_as_admin(&target);
                 if res.is_ok() {
@@ -555,6 +720,10 @@ impl CutyLauncher {
                     .map(|p| p.to_string_lossy().into_owned())
                     .unwrap_or(target);
                 copy_to_clipboard(&path_text)
+            }
+            ContextAction::CopyUrl => copy_to_clipboard(&target),
+            ContextAction::Open | ContextAction::EditQuicklink | ContextAction::DeleteQuicklink => {
+                unreachable!()
             }
         };
 
@@ -719,13 +888,20 @@ impl CutyLauncher {
                 }
             },
             ItemAction::OpenUrl(url) => {
-                if !url.starts_with("https://") {
-                    self.error_message = Some("Blocked non-HTTPS URL".to_owned());
+                let lower = url.to_ascii_lowercase();
+                if !lower.starts_with("https://") && !lower.starts_with("http://") {
+                    self.error_message = Some("Blocked unsupported URL scheme".to_owned());
                     cx.notify();
                     return;
                 }
                 match launch_target(&url) {
-                    Ok(()) => self.hide(cx),
+                    Ok(()) => {
+                        if entry.item.id.starts_with("ql:") {
+                            self.usage.record_launch(&entry.item.id);
+                            save_usage_stats(&self.usage);
+                        }
+                        self.hide(cx);
+                    }
                     Err(err) => {
                         self.error_message = Some(err);
                         cx.notify();
@@ -793,6 +969,22 @@ impl CutyLauncher {
             ItemAction::OpenStopwatch => {
                 self.open_clock_view(ClockTab::Stopwatch, cx);
             }
+            ItemAction::CreateQuicklink => {
+                self.open_create_quicklink(FormReturnTarget::Launcher, cx);
+            }
+            ItemAction::ManageQuicklinks => {
+                self.open_quicklink_manager(cx);
+            }
+            ItemAction::PromptQuicklinkQuery { id, name, template } => {
+                self.pending_query_link = Some(PendingQueryLink { id, name, template });
+                self.input.clear();
+                self.action_menu_open = false;
+                self.action_menu_index = 0;
+                self.action_menu_confirm_delete = false;
+                self.error_message = None;
+                self.cursor_visible = true;
+                cx.notify();
+            }
             ItemAction::OpenSettings => {
                 self.view_mode = ViewMode::Settings;
                 self.selected_index = 0;
@@ -814,10 +1006,30 @@ impl CutyLauncher {
             ItemAction::ReloadApps => {
                 self.reload_apps(cx);
             }
-            ItemAction::Quit => {
-                cleanup_backdrop();
-                cleanup_tray();
-                cx.quit();
+        }
+    }
+
+    pub(crate) fn execute_pending_query_link(&mut self, cx: &mut Context<Self>) {
+        let Some(ql) = self.pending_query_link.clone() else {
+            return;
+        };
+        let url = expand_quicklink_url(&ql.template, self.input.text());
+        let lower = url.to_ascii_lowercase();
+        if !lower.starts_with("https://") && !lower.starts_with("http://") {
+            self.error_message = Some("Blocked unsupported URL scheme".to_owned());
+            cx.notify();
+            return;
+        }
+        match launch_target(&url) {
+            Ok(()) => {
+                self.usage.record_launch(&ql.id);
+                save_usage_stats(&self.usage);
+                self.pending_query_link = None;
+                self.hide(cx);
+            }
+            Err(err) => {
+                self.error_message = Some(err);
+                cx.notify();
             }
         }
     }
@@ -865,7 +1077,47 @@ impl CutyLauncher {
                 self.handle_timer_key_down(key, cx);
                 return;
             }
+            ViewMode::QuicklinkForm => {
+                self.handle_quicklink_form_key_down(key, mods, &event.keystroke.key_char, cx);
+                return;
+            }
+            ViewMode::QuicklinkManager => {
+                self.handle_quicklink_manager_key_down(key, mods, &event.keystroke.key_char, cx);
+                return;
+            }
             ViewMode::Launcher => {}
+        }
+
+        if self.pending_query_link.is_some() {
+            match key {
+                "escape" => {
+                    self.pending_query_link = None;
+                    self.input.clear();
+                    self.recompute_matches();
+                    cx.notify();
+                    return;
+                }
+                "backspace" if self.input.is_empty() && !mods.control && !mods.alt && !mods.platform => {
+                    self.pending_query_link = None;
+                    self.recompute_matches();
+                    cx.notify();
+                    return;
+                }
+                "enter" | "return" => {
+                    self.execute_pending_query_link(cx);
+                    return;
+                }
+                _ => {
+                    crate::views::quicklinks::apply_text_input_key(
+                        &mut self.input,
+                        key,
+                        mods,
+                        &event.keystroke.key_char,
+                    );
+                    cx.notify();
+                    return;
+                }
+            }
         }
 
         if self.action_menu_open {
@@ -873,6 +1125,7 @@ impl CutyLauncher {
             if actions.is_empty() {
                 self.action_menu_open = false;
                 self.action_menu_index = 0;
+                self.action_menu_confirm_delete = false;
                 cx.notify();
                 return;
             }
@@ -880,8 +1133,10 @@ impl CutyLauncher {
                 "escape" | "tab" => {
                     self.action_menu_open = false;
                     self.action_menu_index = 0;
+                    self.action_menu_confirm_delete = false;
                 }
                 "up" => {
+                    self.action_menu_confirm_delete = false;
                     self.action_menu_index = if self.action_menu_index == 0 {
                         actions.len() - 1
                     } else {
@@ -889,6 +1144,7 @@ impl CutyLauncher {
                     };
                 }
                 "down" => {
+                    self.action_menu_confirm_delete = false;
                     self.action_menu_index = (self.action_menu_index + 1) % actions.len();
                 }
                 "enter" | "return" => {
@@ -1039,6 +1295,8 @@ impl Render for CutyLauncher {
                     ViewMode::ColorResult => self.render_color_result_view(cx),
                     ViewMode::QrResult => self.render_qr_result_view(cx),
                     ViewMode::Timer => self.render_timer_view(cx),
+                    ViewMode::QuicklinkForm => self.render_quicklink_form_view(cx),
+                    ViewMode::QuicklinkManager => self.render_quicklink_manager_view(cx),
                     ViewMode::Launcher => unreachable!(),
                 };
                 div()
@@ -1072,14 +1330,9 @@ impl Render for CutyLauncher {
     }
 }
 
-fn merge_folder_shortcuts(items: &mut Vec<LauncherItem>, folders: &[(String, String)]) {
-    for (name, path) in folders {
-        items.push(LauncherItem {
-            id: format!("folder:{path}"),
-            title: name.clone(),
-            subtitle: "Folder".to_owned(),
-            action: ItemAction::Launch(path.clone()),
-        });
+fn merge_quicklinks(items: &mut Vec<LauncherItem>, quicklinks: &[Quicklink]) {
+    for ql in quicklinks {
+        items.push(ql.to_launcher_item());
     }
 }
 

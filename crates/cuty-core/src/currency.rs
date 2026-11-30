@@ -188,6 +188,7 @@ pub fn resolve_currency(query: &str, rates: Option<&DollarRates>) -> Vec<Launche
             id: "fx:loading".into(),
             title: "Fetching Argentina USD rates...".into(),
             subtitle: "dolarapi.com".into(),
+            aliases: Vec::new(),
             action: ItemAction::ReloadApps,
         }];
     };
@@ -205,6 +206,7 @@ pub fn resolve_currency(query: &str, rates: Option<&DollarRates>) -> Vec<Launche
                 id: format!("fx:{label}"),
                 title: format!("{label}   $ {}", format_money(pair.venta)),
                 subtitle: format!("Compra $ {} · Enter to copy", format_money(pair.compra)),
+                aliases: Vec::new(),
                 action: ItemAction::CopyToClipboard(format_plain(pair.venta)),
             },
             CurrencyQuery::UsdToArs(usd) => {
@@ -214,6 +216,7 @@ pub fn resolve_currency(query: &str, rates: Option<&DollarRates>) -> Vec<Launche
                     id: format!("fx:{label}"),
                     title: format!("$ {}", format_money(venta_ars)),
                     subtitle: format!("Compra $ {} · Copy", format_money(compra_ars)),
+                    aliases: Vec::new(),
                     action: ItemAction::CopyToClipboard(format_plain(venta_ars)),
                 }
             }
@@ -224,6 +227,7 @@ pub fn resolve_currency(query: &str, rates: Option<&DollarRates>) -> Vec<Launche
                     id: format!("fx:{label}"),
                     title: format!("US$ {}", format_money(venta_usd)),
                     subtitle: format!("Compra US$ {} · Copy", format_money(compra_usd)),
+                    aliases: Vec::new(),
                     action: ItemAction::CopyToClipboard(format_plain(venta_usd)),
                 }
             }

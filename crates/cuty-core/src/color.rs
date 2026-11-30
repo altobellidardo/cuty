@@ -105,18 +105,21 @@ pub fn resolve_color_query(query: &str) -> Vec<LauncherItem> {
             id: format!("color:hex:{hex}"),
             title: hex.clone(),
             subtitle: "HEX · Enter to copy".to_owned(),
+            aliases: Vec::new(),
             action: ItemAction::CopyToClipboard(hex),
         },
         LauncherItem {
             id: format!("color:rgb:{rgb}"),
             title: rgb.clone(),
             subtitle: "RGB · Enter to copy".to_owned(),
+            aliases: Vec::new(),
             action: ItemAction::CopyToClipboard(rgb),
         },
         LauncherItem {
             id: format!("color:hsl:{hsl}"),
             title: hsl.clone(),
             subtitle: "HSL · Enter to copy".to_owned(),
+            aliases: Vec::new(),
             action: ItemAction::CopyToClipboard(hsl),
         },
     ]

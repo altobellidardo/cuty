@@ -38,6 +38,241 @@ pub fn load_or_extract_icons(targets: &[(String, String)]) -> HashMap<String, Pa
     result
 }
 
+/// Loads cached PNG favicons or fetches 64x64 PNGs in the background via Google S2
+/// (`google.com/s2/favicons`) into `%APPDATA%\cuty\icons\`.
+/// Skips `localhost` / IP hosts and fails silently when offline so the UI keeps its `↗` fallback.
+pub fn load_or_fetch_favicons(targets: &[(String, String)]) -> HashMap<String, PathBuf> {
+    let Some(cache_dir) = icons_cache_dir() else {
+        return HashMap::new();
+    };
+    let _ = fs::create_dir_all(&cache_dir);
+
+    let mut result = HashMap::with_capacity(targets.len());
+
+    for (item_id, url) in targets {
+        let Some(host) = extract_favicon_host(url) else {
+            continue;
+        };
+
+        let hash = fnv1a_64(&host);
+        let png_path = cache_dir.join(format!("fav_{hash:016x}.png"));
+
+        if png_path.exists() {
+            result.insert(item_id.clone(), png_path);
+            continue;
+        }
+
+        if let Some(bytes) = fetch_google_favicon_png(&host)
+            && is_valid_png(&bytes)
+            && fs::write(&png_path, &bytes).is_ok()
+        {
+            result.insert(item_id.clone(), png_path);
+        }
+    }
+
+    result
+}
+
+fn extract_favicon_host(url: &str) -> Option<String> {
+    let trimmed = url.trim();
+    let without_scheme = if let Some(idx) = trimmed.find("://") {
+        &trimmed[idx + 3..]
+    } else {
+        trimmed
+    };
+    let authority = without_scheme
+        .split(['/', '?', '#'])
+        .next()?
+        .trim();
+    // Skip IPv6 literals or empty authority.
+    if authority.is_empty() || authority.starts_with('[') {
+        return None;
+    }
+    let host = authority
+        .split(':')
+        .next()?
+        .trim()
+        .to_ascii_lowercase();
+    if host.is_empty()
+        || host == "localhost"
+        || !host.contains('.')
+        || host.chars().all(|c| c.is_ascii_digit() || c == '.')
+        || !host
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-')
+    {
+        return None;
+    }
+    Some(host)
+}
+
+fn is_valid_png(bytes: &[u8]) -> bool {
+    bytes.len() > 24 && &bytes[..8] == b"\x89PNG\r\n\x1a\n"
+}
+
+#[cfg(target_os = "windows")]
+fn fetch_google_favicon_png(host: &str) -> Option<Vec<u8>> {
+    use std::ffi::c_void;
+
+    const WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY: u32 = 4;
+    const INTERNET_DEFAULT_HTTPS_PORT: u16 = 443;
+    const WINHTTP_FLAG_SECURE: u32 = 0x0080_0000;
+    const MAX_FAVICON_BYTES: usize = 64 * 1024;
+
+    #[link(name = "winhttp")]
+    unsafe extern "system" {
+        fn WinHttpOpen(
+            psz_agent_w: *const u16,
+            dw_access_type: u32,
+            psz_proxy_w: *const u16,
+            psz_proxy_bypass_w: *const u16,
+            dw_flags: u32,
+        ) -> *mut c_void;
+        fn WinHttpSetTimeouts(
+            h_internet: *mut c_void,
+            n_resolve_timeout: i32,
+            n_connect_timeout: i32,
+            n_send_timeout: i32,
+            n_receive_timeout: i32,
+        ) -> i32;
+        fn WinHttpConnect(
+            h_session: *mut c_void,
+            pswz_server_name: *const u16,
+            n_server_port: u16,
+            dw_reserved: u32,
+        ) -> *mut c_void;
+        fn WinHttpOpenRequest(
+            h_connect: *mut c_void,
+            pwsz_verb: *const u16,
+            pwsz_object_name: *const u16,
+            pwsz_version: *const u16,
+            pwsz_referrer: *const u16,
+            ppwsz_accept_types: *const *const u16,
+            dw_flags: u32,
+        ) -> *mut c_void;
+        fn WinHttpSendRequest(
+            h_request: *mut c_void,
+            lpsz_headers: *const u16,
+            dw_headers_length: u32,
+            lp_optional: *const c_void,
+            dw_optional_length: u32,
+            dw_total_length: u32,
+            dw_context: usize,
+        ) -> i32;
+        fn WinHttpReceiveResponse(h_request: *mut c_void, lp_reserved: *mut c_void) -> i32;
+        fn WinHttpQueryDataAvailable(
+            h_request: *mut c_void,
+            lpdw_number_of_bytes_available: *mut u32,
+        ) -> i32;
+        fn WinHttpReadData(
+            h_request: *mut c_void,
+            lp_buffer: *mut c_void,
+            dw_number_of_bytes_to_read: u32,
+            lpdw_number_of_bytes_read: *mut u32,
+        ) -> i32;
+        fn WinHttpCloseHandle(h_internet: *mut c_void) -> i32;
+    }
+
+    fn utf16_nul(s: &str) -> Vec<u16> {
+        s.encode_utf16().chain(std::iter::once(0)).collect()
+    }
+
+    let agent = utf16_nul("Cuty/0.1");
+    let server = utf16_nul("www.google.com");
+    let verb = utf16_nul("GET");
+    let object_path = utf16_nul(&format!("/s2/favicons?domain={host}&sz=64"));
+
+    // SAFETY: Standard WinHTTP synchronous HTTPS GET with strict handle cleanup and 64KB cap.
+    unsafe {
+        let h_session = WinHttpOpen(
+            agent.as_ptr(),
+            WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+            std::ptr::null(),
+            std::ptr::null(),
+            0,
+        );
+        if h_session.is_null() {
+            return None;
+        }
+        let _ = WinHttpSetTimeouts(h_session, 4000, 4000, 4000, 4000);
+
+        let h_connect = WinHttpConnect(
+            h_session,
+            server.as_ptr(),
+            INTERNET_DEFAULT_HTTPS_PORT,
+            0,
+        );
+        if h_connect.is_null() {
+            let _ = WinHttpCloseHandle(h_session);
+            return None;
+        }
+
+        let h_request = WinHttpOpenRequest(
+            h_connect,
+            verb.as_ptr(),
+            object_path.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            std::ptr::null(),
+            WINHTTP_FLAG_SECURE,
+        );
+        if h_request.is_null() {
+            let _ = WinHttpCloseHandle(h_connect);
+            let _ = WinHttpCloseHandle(h_session);
+            return None;
+        }
+
+        let sent = WinHttpSendRequest(h_request, std::ptr::null(), 0, std::ptr::null(), 0, 0, 0);
+        let received = if sent != 0 {
+            WinHttpReceiveResponse(h_request, std::ptr::null_mut())
+        } else {
+            0
+        };
+
+        let mut body = Vec::new();
+        let mut ok = received != 0;
+        while ok {
+            let mut avail: u32 = 0;
+            if WinHttpQueryDataAvailable(h_request, &raw mut avail) == 0 {
+                ok = false;
+                break;
+            }
+            if avail == 0 {
+                break;
+            }
+            let to_read = (avail as usize).min(MAX_FAVICON_BYTES.saturating_sub(body.len()));
+            if to_read == 0 {
+                break;
+            }
+            let start = body.len();
+            body.resize(start + to_read, 0);
+            let mut read: u32 = 0;
+            if WinHttpReadData(
+                h_request,
+                body[start..].as_mut_ptr().cast::<c_void>(),
+                to_read as u32,
+                &raw mut read,
+            ) == 0
+            {
+                ok = false;
+                break;
+            }
+            body.truncate(start + read as usize);
+        }
+
+        let _ = WinHttpCloseHandle(h_request);
+        let _ = WinHttpCloseHandle(h_connect);
+        let _ = WinHttpCloseHandle(h_session);
+
+        ok.then_some(body)
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn fetch_google_favicon_png(_host: &str) -> Option<Vec<u8>> {
+    None
+}
+
 fn icons_cache_dir() -> Option<PathBuf> {
     std::env::var("APPDATA")
         .ok()
@@ -401,5 +636,22 @@ mod tests {
         let _ = fs::remove_file(&path);
         assert_eq!(&bytes[..8], b"\x89PNG\r\n\x1a\n");
         assert_eq!(&bytes[12..16], b"IHDR");
+        assert!(is_valid_png(&bytes));
+        assert!(!is_valid_png(b"<html>not a png</html>"));
+    }
+
+    #[test]
+    fn extracts_public_favicon_hosts_and_skips_local_targets() {
+        assert_eq!(
+            extract_favicon_host("https://www.youtube.com/results?search_query={query}"),
+            Some("www.youtube.com".to_owned())
+        );
+        assert_eq!(
+            extract_favicon_host("https://github.com:443/dardo"),
+            Some("github.com".to_owned())
+        );
+        assert_eq!(extract_favicon_host("http://localhost:3000/app"), None);
+        assert_eq!(extract_favicon_host("http://127.0.0.1:8080"), None);
+        assert_eq!(extract_favicon_host("http://[::1]:5173"), None);
     }
 }

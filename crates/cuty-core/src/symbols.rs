@@ -160,6 +160,7 @@ pub fn search_symbols_scored(query: &str) -> Vec<(i32, LauncherItem)> {
                 id: format!("sym:{}", entry.glyph),
                 title: entry.name.to_owned(),
                 subtitle: subtitle.to_owned(),
+                aliases: Vec::new(),
                 action: ItemAction::CopyToClipboard(entry.glyph.to_owned()),
             },
         ));

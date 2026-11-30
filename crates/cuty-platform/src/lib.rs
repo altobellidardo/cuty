@@ -1,5 +1,6 @@
 pub mod apps;
 pub mod clipboard;
+pub mod folder_dialog;
 pub mod icons;
 pub mod picker;
 pub mod qr;
@@ -11,9 +12,12 @@ pub mod tray;
 pub mod window;
 
 pub use apps::{
-    discover_apps, launch_target, launch_target_as_admin, open_file_location, resolve_target_path,
+    discover_apps, launch_target, launch_target_as_admin, open_file_location, open_in_terminal,
+    resolve_target_path,
 };
 pub use clipboard::{capture_screen_to_clipboard, copy_to_clipboard, read_from_clipboard};
+pub use folder_dialog::pick_folder_blocking;
+pub use icons::load_or_fetch_favicons;
 pub use picker::pick_screen_color_blocking;
 pub use storage::{
     config_path, load_clipboard_history, load_or_create_config, load_usage_stats,

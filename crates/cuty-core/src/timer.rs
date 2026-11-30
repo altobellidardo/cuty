@@ -143,6 +143,7 @@ pub fn resolve_timer_query(query: &str) -> Option<LauncherItem> {
             id: format!("timer:start:{seconds}"),
             title,
             subtitle: "Timer · Enter to start".to_owned(),
+            aliases: Vec::new(),
             action: ItemAction::StartTimer { seconds, label },
         });
     }
@@ -153,6 +154,7 @@ pub fn resolve_timer_query(query: &str) -> Option<LauncherItem> {
             id: "cmd:timer".to_owned(),
             title: "Timer".to_owned(),
             subtitle: "Countdown · e.g. timer 5m".to_owned(),
+            aliases: Vec::new(),
             action: ItemAction::OpenTimer,
         });
     }
@@ -161,6 +163,7 @@ pub fn resolve_timer_query(query: &str) -> Option<LauncherItem> {
             id: "cmd:stopwatch".to_owned(),
             title: "Stopwatch".to_owned(),
             subtitle: "Elapsed time & laps".to_owned(),
+            aliases: Vec::new(),
             action: ItemAction::OpenStopwatch,
         });
     }

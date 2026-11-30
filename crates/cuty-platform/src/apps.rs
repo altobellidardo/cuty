@@ -65,6 +65,7 @@ fn add_builtin_windows_apps(seen: &mut HashSet<String>, out: &mut Vec<LauncherIt
                 id: target.to_owned(),
                 title: title.to_owned(),
                 subtitle: "System".to_owned(),
+                aliases: Vec::new(),
                 action: ItemAction::Launch(target.to_owned()),
             });
         }
@@ -141,6 +142,26 @@ pub fn open_file_location(target: &str) -> Result<(), String> {
     }
     let params = format!("/select,\"{path_str}\"");
     launch_with_verb("explorer.exe", None, Some(&params))
+}
+
+/// Opens a folder in Windows Terminal (`wt -d "<path>"`), falling back to `cmd.exe`.
+pub fn open_in_terminal(folder_path: &str) -> Result<(), String> {
+    let trimmed = folder_path.trim().trim_matches('"');
+    if trimmed.is_empty() || trimmed.contains('"') || trimmed.contains('\0') {
+        return Err("Folder path is invalid".to_owned());
+    }
+    let path = Path::new(trimmed);
+    if !path.exists() {
+        return Err(format!("Folder does not exist: {trimmed}"));
+    }
+
+    if let Some(wt_path) = resolve_target_path("wt") {
+        let params = format!("-d \"{trimmed}\"");
+        return launch_with_verb(&wt_path.to_string_lossy(), None, Some(&params));
+    }
+
+    let params = format!("/K cd /d \"{trimmed}\"");
+    launch_with_verb("cmd.exe", None, Some(&params))
 }
 
 fn is_uri_target(target: &str) -> bool {
@@ -363,6 +384,7 @@ fn collect_shortcuts(
             id,
             title: title.to_owned(),
             subtitle: "Application".to_owned(),
+            aliases: Vec::new(),
         });
     }
 }
