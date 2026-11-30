@@ -148,6 +148,8 @@ pub struct Config {
     pub backdrop: BackdropMode,
     /// Card surface opacity percentage (`40..=100`, default `80`).
     pub opacity_percent: u8,
+    /// User-defined folder shortcuts (`(name, path)`) searchable in the launcher.
+    pub folders: Vec<(String, String)>,
 }
 
 impl Default for Config {
@@ -159,6 +161,7 @@ impl Default for Config {
             size: SizePreset::Standard,
             backdrop: BackdropMode::Subtle,
             opacity_percent: 80,
+            folders: Vec::new(),
         }
     }
 }
@@ -177,7 +180,7 @@ impl Config {
     }
 
     pub fn to_toml(&self) -> String {
-        format!(
+        let mut out = format!(
             "# Cuty launcher configuration\n\
              # Supported hotkeys: Alt+Space, Ctrl+Space, Ctrl+Alt+Space\n\
              hotkey = \"{}\"\n\
@@ -196,29 +199,64 @@ impl Config {
             self.size.as_str(),
             self.backdrop.as_str(),
             self.opacity_percent.clamp(40, 100),
-        )
+        );
+
+        if !self.folders.is_empty() {
+            out.push_str("\n# Folder shortcuts (Name = 'C:\\path\\to\\folder')\n[folders]\n");
+            for (name, path) in &self.folders {
+                let needs_quotes = name.contains(' ') || name.contains('=');
+                if needs_quotes {
+                    out.push_str(&format!("\"{name}\" = '{path}'\n"));
+                } else {
+                    out.push_str(&format!("{name} = '{path}'\n"));
+                }
+            }
+        }
+
+        out
     }
 
     pub fn from_toml(content: &str) -> Self {
         let mut config = Self::default();
+        let mut in_folders = false;
+
         for raw_line in content.lines() {
-            let line = raw_line.split('#').next().unwrap_or("").trim();
-            let Some((key, val)) = line.split_once('=') else {
+            let trimmed = raw_line.trim();
+            if trimmed.is_empty() || trimmed.starts_with('#') {
+                continue;
+            }
+            if trimmed.starts_with('[') && trimmed.ends_with(']') {
+                let section = trimmed[1..trimmed.len() - 1].trim();
+                in_folders = section.eq_ignore_ascii_case("folders");
+                continue;
+            }
+
+            let line = strip_inline_comment(trimmed);
+            let Some((raw_key, raw_val)) = line.split_once('=') else {
                 continue;
             };
-            let key = key.trim();
-            let val = val.trim().trim_matches('"').trim_matches('\'');
+            let key = raw_key.trim().trim_matches('"').trim_matches('\'');
+            let val_trimmed = raw_val.trim();
 
+            if in_folders {
+                let path = parse_toml_string(val_trimmed);
+                if !key.is_empty() && !path.is_empty() {
+                    config.folders.push((key.to_owned(), path));
+                }
+                continue;
+            }
+
+            let val = parse_toml_string(val_trimmed);
             match key {
-                "hotkey" if !val.is_empty() => config.hotkey = val.to_owned(),
+                "hotkey" if !val.is_empty() => config.hotkey = val,
                 "launch_at_login" => {
                     if let Ok(parsed) = val.parse::<bool>() {
                         config.launch_at_login = parsed;
                     }
                 }
-                "theme" => config.theme = ThemePreset::parse(val),
-                "size" => config.size = SizePreset::parse(val),
-                "backdrop" => config.backdrop = BackdropMode::parse(val),
+                "theme" => config.theme = ThemePreset::parse(&val),
+                "size" => config.size = SizePreset::parse(&val),
+                "backdrop" => config.backdrop = BackdropMode::parse(&val),
                 "opacity" => {
                     config.opacity_percent = if let Ok(n) = val.parse::<u8>() {
                         n.clamp(40, 100)
@@ -235,6 +273,30 @@ impl Config {
             }
         }
         config
+    }
+}
+
+fn strip_inline_comment(line: &str) -> &str {
+    let mut in_single = false;
+    let mut in_double = false;
+    for (idx, ch) in line.char_indices() {
+        match ch {
+            '\'' if !in_double => in_single = !in_single,
+            '"' if !in_single => in_double = !in_double,
+            '#' if !in_single && !in_double => return line[..idx].trim_end(),
+            _ => {}
+        }
+    }
+    line
+}
+
+fn parse_toml_string(raw: &str) -> String {
+    if raw.len() >= 2 && raw.starts_with('\'') && raw.ends_with('\'') {
+        raw[1..raw.len() - 1].to_owned()
+    } else if raw.len() >= 2 && raw.starts_with('"') && raw.ends_with('"') {
+        raw[1..raw.len() - 1].replace("\\\\", "\\")
+    } else {
+        raw.to_owned()
     }
 }
 

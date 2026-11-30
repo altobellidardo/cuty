@@ -10,14 +10,19 @@ pub mod system;
 pub mod tray;
 pub mod window;
 
-pub use apps::{discover_apps, launch_target};
+pub use apps::{
+    discover_apps, launch_target, launch_target_as_admin, open_file_location, resolve_target_path,
+};
 pub use clipboard::{capture_screen_to_clipboard, copy_to_clipboard, read_from_clipboard};
 pub use picker::pick_screen_color_blocking;
 pub use storage::{
     config_path, load_clipboard_history, load_or_create_config, load_usage_stats,
     save_clipboard_history, save_config, save_usage_stats, sync_launch_at_login,
 };
-pub use system::{BluetoothState, get_bluetooth_state, set_bluetooth_state, toggle_mute};
+pub use system::{
+    BluetoothState, get_bluetooth_state, play_timer_alert, set_bluetooth_state, stop_timer_alert,
+    toggle_mute,
+};
 pub use tray::{
     BackgroundEvent, cleanup_tray, parse_hotkey, start_background_controller, update_global_hotkey,
 };
@@ -37,6 +42,22 @@ mod tests {
     fn launcher_rejects_empty_and_nul_targets() {
         assert!(launch_target("   ").is_err());
         assert!(launch_target("app\0.exe").is_err());
+        assert!(launch_target_as_admin("ms-settings:").is_err());
+        assert!(launch_target_as_admin("https://google.com").is_err());
+    }
+
+    #[test]
+    fn resolves_builtin_and_rejects_uri_paths() {
+        assert!(resolve_target_path("ms-settings:").is_none());
+        assert!(resolve_target_path("https://example.com").is_none());
+        assert!(resolve_target_path("   ").is_none());
+        assert!(open_file_location("ms-settings:").is_err());
+        #[cfg(target_os = "windows")]
+        {
+            let notepad = resolve_target_path("notepad");
+            assert!(notepad.is_some());
+            assert!(notepad.unwrap().ends_with("notepad.exe"));
+        }
     }
 
     #[test]

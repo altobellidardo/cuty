@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use std::sync::OnceLock;
 
 use crate::currency::DollarRates;
-use crate::{ItemAction, LauncherItem, ResolvedEntry, calc, color, currency, symbols};
+use crate::{ItemAction, LauncherItem, ResolvedEntry, calc, color, currency, symbols, timer};
 
 /// Tracks how often each item id has been launched so frequent apps rank higher.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -55,9 +55,21 @@ pub struct MatchResult<'a> {
 }
 
 /// Built-in Cuty commands searchable directly alongside applications (cached once).
-fn builtin_commands() -> &'static [LauncherItem; 11] {
-    static COMMANDS: OnceLock<[LauncherItem; 11]> = OnceLock::new();
+fn builtin_commands() -> &'static [LauncherItem; 13] {
+    static COMMANDS: OnceLock<[LauncherItem; 13]> = OnceLock::new();
     COMMANDS.get_or_init(|| [
+        LauncherItem {
+            id: "cmd:timer".into(),
+            title: "Timer".into(),
+            subtitle: "Countdown · e.g. timer 5m".into(),
+            action: ItemAction::OpenTimer,
+        },
+        LauncherItem {
+            id: "cmd:stopwatch".into(),
+            title: "Stopwatch".into(),
+            subtitle: "Elapsed time & laps".into(),
+            action: ItemAction::OpenStopwatch,
+        },
         LauncherItem {
             id: "cmd:clipboard".into(),
             title: "Clipboard History".into(),
@@ -186,6 +198,14 @@ pub fn resolve_query(
 
     // 4. Direct HEX / RGB color converter (e.g. `#38bdf8`, `rgb(56, 189, 248)`).
     for item in color::resolve_color_query(trimmed) {
+        entries.push(ResolvedEntry {
+            item,
+            matched_indices: Vec::new(),
+        });
+    }
+
+    // 4b. Quick timer start (`timer 5m coffee`) and Spanish timer/stopwatch aliases.
+    if let Some(item) = timer::resolve_timer_query(trimmed) {
         entries.push(ResolvedEntry {
             item,
             matched_indices: Vec::new(),

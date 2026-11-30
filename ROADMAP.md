@@ -33,7 +33,12 @@ Windows-first desktop launcher built 100% in Rust with `gpui` and Hexagonal Arch
 - [x] **#11 Color Picker & Converter**: Screen pixel eyedropper (click anywhere on screen, `Esc` to cancel) + live `HEX ↔ RGB ↔ HSL` conversion inline and in dedicated picker view.
 - [x] **Screen QR Code Reader**: Capture virtual screen locally via Win32 `BitBlt`, decode visible QR codes with `rqrr`, and copy or open URLs directly.
 - [x] **#12 Emoji & Symbols Picker**: Direct search for emojis and technical/math symbols (`@`, `Ω`, `π`, `τ`, arrows, operators, etc.) with instant clipboard copy.
+- [x] **Contextual Result Actions (`Tab` / `Ctrl+Enter`)**: Secondary action popover on applications (`Run as Administrator` via Win32 `runas`, `Open File Location`, `Copy Path`).
+- [x] **Timer & Stopwatch**: Quick natural-language countdowns (`timer 5m coffee`), presets, `+1m` adjustment, looping Windows alarm chime, and stopwatch with fastest/slowest lap splits.
+- [x] **Folder Shortcuts (`[folders]`)**: User-defined folder shortcuts in `config.toml` searchable alongside apps.
 
 ### Phase 4 — Extensibility & AI Agents
+- [ ] **Localhost Portal (`local`)**: Detect active local dev servers (`localhost:<port>`) with process name & PID — `Enter` to open in browser, `Tab` to copy URL or terminate the process.
+- [ ] **Direct Web Search & Quicklinks (`yt`, `gh`, `mdn`, ...)**: Instant site-specific search prefixes (e.g. `yt <query>` for YouTube, `gh <query>` for GitHub, configurable in `config.toml`) alongside `g <query>`.
 - [ ] **#15 Plugin / Extension System**: Extensible command contract for external plugins (CLI/JSON or sandboxed WASM).
 - [ ] **MCP Server (`cuty --mcp`)**: Expose Cuty capabilities (launch apps, currency rates, system toggles, clipboard, QR reader) over stdio Model Context Protocol so AI agents can control Cuty safely.

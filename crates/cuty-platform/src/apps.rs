@@ -56,6 +56,7 @@ fn add_builtin_windows_apps(seen: &mut HashSet<String>, out: &mut Vec<LauncherIt
         ("File Explorer", "explorer"),
         ("Task Manager", "taskmgr"),
         ("Calculator", "calc"),
+        ("Paint", "mspaint"),
     ];
 
     for &(title, target) in BUILTINS {
@@ -74,12 +75,92 @@ fn add_builtin_windows_apps(seen: &mut HashSet<String>, out: &mut Vec<LauncherIt
 /// on a dedicated STA COM thread with `SEE_MASK_NOASYNC` (so exiting/hiding immediately after
 /// launch never cancels the handoff) and without `cmd.exe`.
 pub fn launch_target(target: &str) -> Result<(), String> {
+    launch_with_verb(target, None, None)
+}
+
+/// Launches a Windows application or `.lnk` shortcut elevated via `ShellExecuteExW` (`runas`).
+/// Dismissing the Windows UAC prompt (`ERROR_CANCELLED`) is treated as a clean cancellation.
+pub fn launch_target_as_admin(target: &str) -> Result<(), String> {
+    let trimmed = target.trim();
+    if is_uri_target(trimmed) {
+        return Err("Cannot run a URI target as administrator".to_owned());
+    }
+    launch_with_verb(trimmed, Some("runas"), None)
+}
+
+/// Resolves an application target (`.lnk`, `.exe`, or built-in Windows command name)
+/// to an existing file path on disk, returning `None` for URI schemes like `ms-settings:`.
+pub fn resolve_target_path(target: &str) -> Option<PathBuf> {
+    let trimmed = target.trim();
+    if trimmed.is_empty() || trimmed.contains('\0') || is_uri_target(trimmed) {
+        return None;
+    }
+
+    let windir = std::env::var("WINDIR").unwrap_or_else(|_| "C:\\Windows".to_owned());
+    let candidate = match trimmed.to_ascii_lowercase().as_str() {
+        "notepad" => PathBuf::from(format!("{windir}\\System32\\notepad.exe")),
+        "cmd" => PathBuf::from(format!("{windir}\\System32\\cmd.exe")),
+        "powershell" => PathBuf::from(format!(
+            "{windir}\\System32\\WindowsPowerShell\\v1.0\\powershell.exe"
+        )),
+        "explorer" => PathBuf::from(format!("{windir}\\explorer.exe")),
+        "taskmgr" => PathBuf::from(format!("{windir}\\System32\\Taskmgr.exe")),
+        "calc" => PathBuf::from(format!("{windir}\\System32\\calc.exe")),
+        "wt" => {
+            let local_app_data = std::env::var("LOCALAPPDATA").ok()?;
+            PathBuf::from(local_app_data)
+                .join("Microsoft")
+                .join("WindowsApps")
+                .join("wt.exe")
+        }
+        "mspaint" => {
+            if let Ok(local_app_data) = std::env::var("LOCALAPPDATA") {
+                let alias = PathBuf::from(local_app_data)
+                    .join("Microsoft")
+                    .join("WindowsApps")
+                    .join("mspaint.exe");
+                if alias.exists() {
+                    return Some(alias);
+                }
+            }
+            PathBuf::from(format!("{windir}\\System32\\mspaint.exe"))
+        }
+        _ => PathBuf::from(trimmed),
+    };
+
+    candidate.exists().then_some(candidate)
+}
+
+/// Opens File Explorer with the resolved target file highlighted (`/select,"<path>"`).
+pub fn open_file_location(target: &str) -> Result<(), String> {
+    let path = resolve_target_path(target)
+        .ok_or_else(|| "No file location available for this item".to_owned())?;
+    let path_str = path.to_string_lossy();
+    if path_str.contains('"') || path_str.contains('\0') {
+        return Err("Target path contains an unsupported character".to_owned());
+    }
+    let params = format!("/select,\"{path_str}\"");
+    launch_with_verb("explorer.exe", None, Some(&params))
+}
+
+fn is_uri_target(target: &str) -> bool {
+    target.contains("://") || target.ends_with(':')
+}
+
+fn launch_with_verb(
+    target: &str,
+    verb: Option<&str>,
+    parameters: Option<&str>,
+) -> Result<(), String> {
     let trimmed = target.trim();
     if trimmed.is_empty() {
         return Err("Target path is empty".to_owned());
     }
     if trimmed.contains('\0') {
         return Err("Target path contains an invalid NUL byte".to_owned());
+    }
+    if verb.is_some_and(|v| v.contains('\0')) || parameters.is_some_and(|p| p.contains('\0')) {
+        return Err("Launch parameter contains an invalid NUL byte".to_owned());
     }
 
     #[cfg(target_os = "windows")]
@@ -98,13 +179,22 @@ pub fn launch_target(target: &str) -> Result<(), String> {
         }
 
         let owned_target = trimmed.to_owned();
-        std::thread::spawn(move || shell_execute_sta(&owned_target))
-            .join()
-            .map_err(|_| "Launcher thread panicked".to_owned())?
+        let owned_verb = verb.map(str::to_owned);
+        let owned_params = parameters.map(str::to_owned);
+        std::thread::spawn(move || {
+            shell_execute_sta(
+                &owned_target,
+                owned_verb.as_deref(),
+                owned_params.as_deref(),
+            )
+        })
+        .join()
+        .map_err(|_| "Launcher thread panicked".to_owned())?
     }
 
     #[cfg(not(target_os = "windows"))]
     {
+        let _ = (verb, parameters);
         Err("launch_target is only supported on Windows".to_owned())
     }
 }
@@ -130,13 +220,18 @@ pub(crate) struct ShellExecuteInfoW {
 }
 
 #[cfg(target_os = "windows")]
-fn shell_execute_sta(target: &str) -> Result<(), String> {
+fn shell_execute_sta(
+    target: &str,
+    verb: Option<&str>,
+    parameters: Option<&str>,
+) -> Result<(), String> {
     use std::ffi::c_void;
 
     const COINIT_APARTMENTTHREADED: u32 = 0x2;
     const COINIT_DISABLE_OLE1DDE: u32 = 0x4;
     const SEE_MASK_NOASYNC: u32 = 0x0000_0100;
     const SW_SHOWNORMAL: i32 = 1;
+    const ERROR_CANCELLED: u32 = 1223;
 
     #[link(name = "ole32")]
     unsafe extern "system" {
@@ -155,14 +250,22 @@ fn shell_execute_sta(target: &str) -> Result<(), String> {
     }
 
     let file: Vec<u16> = target.encode_utf16().chain(std::iter::once(0)).collect();
+    let verb_wide: Option<Vec<u16>> =
+        verb.map(|v| v.encode_utf16().chain(std::iter::once(0)).collect());
+    let params_wide: Option<Vec<u16>> =
+        parameters.map(|p| p.encode_utf16().chain(std::iter::once(0)).collect());
 
     let mut info = ShellExecuteInfoW {
         cb_size: std::mem::size_of::<ShellExecuteInfoW>() as u32,
         f_mask: SEE_MASK_NOASYNC,
         hwnd: 0,
-        lp_verb: std::ptr::null(),
+        lp_verb: verb_wide
+            .as_ref()
+            .map_or(std::ptr::null(), |v| v.as_ptr()),
         lp_file: file.as_ptr(),
-        lp_parameters: std::ptr::null(),
+        lp_parameters: params_wide
+            .as_ref()
+            .map_or(std::ptr::null(), |p| p.as_ptr()),
         lp_directory: std::ptr::null(),
         n_show: SW_SHOWNORMAL,
         h_inst_app: 0,
@@ -174,7 +277,7 @@ fn shell_execute_sta(target: &str) -> Result<(), String> {
         h_process: 0,
     };
 
-    // SAFETY: Fresh thread owns its STA COM apartment; `file` is NUL-terminated UTF-16 for the call.
+    // SAFETY: Fresh thread owns its STA COM apartment; UTF-16 buffers outlive `ShellExecuteExW`.
     let (ok, err_code) = unsafe {
         let hr = CoInitializeEx(
             std::ptr::null_mut(),
@@ -188,7 +291,7 @@ fn shell_execute_sta(target: &str) -> Result<(), String> {
         (ok, err_code)
     };
 
-    if ok {
+    if ok || (err_code == ERROR_CANCELLED && verb == Some("runas")) {
         Ok(())
     } else {
         Err(format!(

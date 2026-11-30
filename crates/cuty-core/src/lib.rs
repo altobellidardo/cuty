@@ -6,6 +6,7 @@ pub mod currency;
 pub mod input;
 pub mod search;
 pub mod symbols;
+pub mod timer;
 
 pub use config::{BackdropMode, Config, SizePreset, ThemePreset};
 pub use search::{MatchResult, UsageStats, fuzzy_search, percent_encode, resolve_query};
@@ -23,6 +24,12 @@ pub enum ItemAction {
     CaptureScreenshot,
     OpenSystemMonitor,
     OpenClipboard,
+    OpenTimer,
+    StartTimer {
+        seconds: u64,
+        label: Option<String>,
+    },
+    OpenStopwatch,
     OpenSettings,
     OpenConfig,
     ReloadApps,
@@ -173,6 +180,13 @@ mod tests {
             size: SizePreset::Large,
             backdrop: BackdropMode::Strong,
             opacity_percent: 65,
+            folders: vec![
+                (
+                    "Projects".to_owned(),
+                    "C:\\Users\\Dardo\\Documents\\projects".to_owned(),
+                ),
+                ("My Docs".to_owned(), "C:\\Users\\Dardo\\Documents".to_owned()),
+            ],
         };
         let parsed = Config::from_toml(&cfg.to_toml());
         assert_eq!(parsed, cfg);

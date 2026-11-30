@@ -68,6 +68,19 @@ fn resolve_icon_source_path(target: &str) -> Option<String> {
             }
             Some(format!("{windir}\\System32\\cmd.exe"))
         }
+        "mspaint" => {
+            if let Ok(local_app_data) = std::env::var("LOCALAPPDATA") {
+                let alias = PathBuf::from(local_app_data)
+                    .join("Microsoft")
+                    .join("WindowsApps")
+                    .join("mspaint.exe");
+                if alias.exists() {
+                    return Some(alias.to_string_lossy().into_owned());
+                }
+            }
+            let legacy = format!("{windir}\\System32\\mspaint.exe");
+            Path::new(&legacy).exists().then_some(legacy)
+        }
         other if Path::new(other).exists() => Some(other.to_owned()),
         _ => None,
     }

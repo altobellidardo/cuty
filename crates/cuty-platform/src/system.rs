@@ -18,6 +18,81 @@ pub fn toggle_mute() {
     }
 }
 
+/// Plays the built-in Windows alarm chime (`%WINDIR%\Media\Alarm01.wav`) asynchronously
+/// when a countdown timer completes, falling back to a system beep if the file is missing.
+pub fn play_timer_alert() {
+    #[cfg(target_os = "windows")]
+    {
+        use std::path::PathBuf;
+
+        const SND_ASYNC: u32 = 0x0001;
+        const SND_NODEFAULT: u32 = 0x0002;
+        const SND_LOOP: u32 = 0x0008;
+        const SND_FILENAME: u32 = 0x0002_0000;
+        const MB_ICONINFORMATION: u32 = 0x0000_0040;
+
+        #[link(name = "winmm")]
+        unsafe extern "system" {
+            fn PlaySoundW(psz_sound: *const u16, hmod: isize, fdw_sound: u32) -> i32;
+        }
+
+        #[link(name = "user32")]
+        unsafe extern "system" {
+            fn MessageBeep(u_type: u32) -> i32;
+        }
+
+        let windir = std::env::var("WINDIR").unwrap_or_else(|_| "C:\\Windows".to_owned());
+        let candidates = [
+            PathBuf::from(&windir).join("Media").join("Alarm01.wav"),
+            PathBuf::from(&windir)
+                .join("Media")
+                .join("Windows Notify Calendar.wav"),
+        ];
+
+        for path in &candidates {
+            if path.exists() {
+                let wide: Vec<u16> = path
+                    .to_string_lossy()
+                    .encode_utf16()
+                    .chain(std::iter::once(0))
+                    .collect();
+                // SAFETY: `wide` is NUL-terminated UTF-16; `SND_ASYNC | SND_LOOP` loops until `stop_timer_alert`.
+                unsafe {
+                    if PlaySoundW(
+                        wide.as_ptr(),
+                        0,
+                        SND_FILENAME | SND_ASYNC | SND_LOOP | SND_NODEFAULT,
+                    ) != 0
+                    {
+                        return;
+                    }
+                }
+            }
+        }
+
+        // SAFETY: Standard Win32 fallback chime when media files are unavailable.
+        unsafe {
+            let _ = MessageBeep(MB_ICONINFORMATION);
+        }
+    }
+}
+
+/// Stops any currently playing asynchronous timer alarm sound.
+pub fn stop_timer_alert() {
+    #[cfg(target_os = "windows")]
+    {
+        #[link(name = "winmm")]
+        unsafe extern "system" {
+            fn PlaySoundW(psz_sound: *const u16, hmod: isize, fdw_sound: u32) -> i32;
+        }
+
+        // SAFETY: Passing NULL stops any active asynchronous sound started by this process.
+        unsafe {
+            let _ = PlaySoundW(std::ptr::null(), 0, 0);
+        }
+    }
+}
+
 /// Current state of the Windows Bluetooth radio.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BluetoothState {

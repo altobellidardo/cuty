@@ -134,6 +134,9 @@ pub fn render_row_icon(
         ItemAction::CaptureScreenshot => "▣".to_owned(),
         ItemAction::OpenSystemMonitor => "⚡".to_owned(),
         ItemAction::OpenClipboard => "⧉".to_owned(),
+        ItemAction::OpenTimer | ItemAction::StartTimer { .. } | ItemAction::OpenStopwatch => {
+            "⏱".to_owned()
+        }
         ItemAction::OpenSettings => "⚙".to_owned(),
         ItemAction::OpenConfig | ItemAction::ReloadApps | ItemAction::Quit => "⌘".to_owned(),
         ItemAction::Launch(_) => item
@@ -166,7 +169,10 @@ pub fn enter_action_label(entry: Option<&ResolvedEntry>) -> &'static str {
         ItemAction::Launch(_)
         | ItemAction::OpenSettings
         | ItemAction::OpenClipboard
+        | ItemAction::OpenTimer
+        | ItemAction::OpenStopwatch
         | ItemAction::OpenSystemMonitor => "Open",
+        ItemAction::StartTimer { .. } => "Start",
         ItemAction::PickScreenColor => "Pick",
         ItemAction::ScanScreenQr => "Scan",
         ItemAction::CaptureScreenshot => "Capture",

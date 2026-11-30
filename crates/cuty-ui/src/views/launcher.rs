@@ -4,7 +4,7 @@ use gpui::*;
 
 use crate::components::{caret, enter_action_label, keycap, render_highlighted_title, render_row_icon};
 use crate::theme::*;
-use crate::CutyLauncher;
+use crate::{ContextAction, CutyLauncher};
 
 impl CutyLauncher {
     pub(crate) fn render_result_row(
@@ -611,6 +611,77 @@ impl CutyLauncher {
                 format!("{}/{}", selected_index + 1, total_matches)
             };
             let enter_label = enter_action_label(self.matches.get(selected_index));
+            let context_actions = self.selected_context_actions();
+            let has_context_actions = !context_actions.is_empty();
+            let show_action_menu = self.action_menu_open && has_context_actions;
+
+            let footer_hints = if show_action_menu {
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(keycap("↑↓", p))
+                    .child("Select")
+                    .child(keycap("↵", p))
+                    .child("Run")
+                    .child(keycap("Esc", p))
+                    .child("Back")
+            } else if has_context_actions {
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(keycap("Tab", p))
+                    .child("Actions")
+                    .child(keycap("↵", p))
+                    .child(enter_label)
+                    .child(keycap("Esc", p))
+                    .child("Hide")
+            } else {
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(keycap("Alt+Space", p))
+                    .child("Toggle")
+                    .child(keycap("↵", p))
+                    .child(enter_label)
+                    .child(keycap("Esc", p))
+                    .child("Hide")
+            };
+
+            let clock_badge = self.clock.active_badge_text().map(|badge_text| {
+                let target_tab = if self.clock.is_timer_running() || self.clock.timer_finished {
+                    crate::views::timer::ClockTab::Timer
+                } else {
+                    crate::views::timer::ClockTab::Stopwatch
+                };
+                let finished = self.clock.timer_finished;
+                div()
+                    .id("launcher-clock-badge")
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.open_clock_view(target_tab, cx);
+                    }))
+                    .px_2()
+                    .py_0p5()
+                    .rounded_full()
+                    .bg(rgb(p.active_row_bg))
+                    .border_1()
+                    .border_color(if finished {
+                        rgb(0xf87171)
+                    } else {
+                        rgb(p.active_row_border)
+                    })
+                    .text_xs()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(if finished {
+                        rgb(0xf87171)
+                    } else {
+                        rgb(p.accent)
+                    })
+                    .child(badge_text)
+            });
 
             let footer = match &self.error_message {
                 Some(err) => div()
@@ -638,20 +709,90 @@ impl CutyLauncher {
                                     .child("cuty"),
                             )
                             .child(div().text_color(rgb(0x52525b)).child("·"))
-                            .child(status_label),
+                            .child(status_label)
+                            .children(clock_badge),
                     )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(keycap("Alt+Space", p))
-                            .child("Toggle")
-                            .child(keycap("↵", p))
-                            .child(enter_label)
-                            .child(keycap("Esc", p))
-                            .child("Hide"),
-                    ),
+                    .child(footer_hints),
+            };
+
+            let action_menu_overlay = if show_action_menu {
+                let selected_title = self
+                    .matches
+                    .get(selected_index)
+                    .map(|e| e.item.title.clone())
+                    .unwrap_or_default();
+                let active_idx = self.action_menu_index.min(context_actions.len() - 1);
+                let action_rows: Vec<_> = context_actions
+                    .iter()
+                    .enumerate()
+                    .map(|(idx, &action)| {
+                        self.render_context_action_row(idx, action, idx == active_idx, cx)
+                    })
+                    .collect();
+
+                Some(
+                    div()
+                        .id("context-menu-backdrop")
+                        .absolute()
+                        .inset_0()
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, _, _, cx| {
+                                this.action_menu_open = false;
+                                this.action_menu_index = 0;
+                                cx.stop_propagation();
+                                cx.notify();
+                            }),
+                        )
+                        .child(
+                            div()
+                                .absolute()
+                                .right(px(12.0))
+                                .bottom(px(FOOTER_HEIGHT + 16.0))
+                                .w(px(252.0))
+                                .flex()
+                                .flex_col()
+                                .gap_1()
+                                .p_1p5()
+                                .rounded_lg()
+                                .bg(glass(p.surface, 0xF4))
+                                .border_1()
+                                .border_color(rgba(0xffffff38))
+                                .shadow(floating_shadows())
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .justify_between()
+                                        .gap_2()
+                                        .px_2()
+                                        .py_1()
+                                        .border_b_1()
+                                        .border_color(rgba(0xffffff16))
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .overflow_hidden()
+                                                .text_xs()
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(rgb(0xe4e4e7))
+                                                .child(selected_title),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex_shrink_0()
+                                                .text_xs()
+                                                .text_color(rgb(0x71717a))
+                                                .child("Actions"),
+                                        ),
+                                )
+                                .children(action_rows),
+                        ),
+                )
+            } else {
+                None
             };
 
             div()
@@ -688,6 +829,7 @@ impl CutyLauncher {
                 .child(
                     // Detached floating results sheet (#5 + #1 glass)
                     div()
+                        .relative()
                         .flex()
                         .flex_col()
                         .flex_1()
@@ -712,7 +854,94 @@ impl CutyLauncher {
                                 .border_t_1()
                                 .border_color(rgba(0xffffff14))
                                 .child(div().w_full().child(footer)),
-                        ),
+                        )
+                        .children(action_menu_overlay),
                 )
+    }
+
+    fn render_context_action_row(
+        &self,
+        idx: usize,
+        action: ContextAction,
+        is_selected: bool,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let p = self.palette();
+        div()
+            .id(("context-action-row", idx))
+            .cursor_pointer()
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.execute_context_action(action, cx);
+            }))
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .px_2()
+            .py_1p5()
+            .rounded_md()
+            .border_1()
+            .border_color(if is_selected {
+                rgb(p.active_row_border)
+            } else {
+                rgba(0x00000000)
+            })
+            .bg(if is_selected {
+                rgb(p.active_row_bg)
+            } else {
+                rgba(0x00000000)
+            })
+            .hover(move |style| {
+                if is_selected {
+                    style
+                } else {
+                    style.bg(rgba(0xffffff12))
+                }
+            })
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .px_1p5()
+                            .py_0p5()
+                            .rounded_sm()
+                            .bg(rgb(p.elevated))
+                            .border_1()
+                            .border_color(if is_selected {
+                                rgb(p.active_row_border)
+                            } else {
+                                rgb(p.subtle_border)
+                            })
+                            .text_xs()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(if is_selected {
+                                rgb(p.accent)
+                            } else {
+                                rgb(0xa1a1aa)
+                            })
+                            .child(action.badge()),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(if is_selected {
+                                FontWeight::SEMIBOLD
+                            } else {
+                                FontWeight::MEDIUM
+                            })
+                            .text_color(if is_selected {
+                                rgb(0xf4f4f5)
+                            } else {
+                                rgb(0xd4d4d8)
+                            })
+                            .child(action.label()),
+                    ),
+            )
+            .child(div().text_xs().text_color(rgb(p.accent)).child(
+                if is_selected { "↵" } else { "" },
+            ))
     }
 }

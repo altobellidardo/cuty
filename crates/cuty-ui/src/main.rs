@@ -17,18 +17,22 @@ use cuty_core::{
 use cuty_platform::{
     BackgroundEvent, BluetoothState, capture_screen_to_clipboard, cleanup_backdrop, cleanup_tray,
     config_path, configure_launcher_window, copy_to_clipboard, discover_apps, get_bluetooth_state,
-    hide_window, icons::load_or_extract_icons, launch_target, load_clipboard_history,
-    load_or_create_config, load_usage_stats, pick_screen_color_blocking,
+    hide_window, icons::load_or_extract_icons, launch_target, launch_target_as_admin,
+    load_clipboard_history, load_or_create_config, load_usage_stats, open_file_location,
+    pick_screen_color_blocking,
     qr::{DetectedQr, scan_screen_qr_codes},
     rates::{load_cached_rates, refresh_rates_if_stale},
-    read_from_clipboard, resize_and_center_window, save_clipboard_history, save_config,
-    save_usage_stats, set_bluetooth_state, show_window, start_background_controller, sync_backdrop,
+    read_from_clipboard, resize_and_center_window, resolve_target_path, save_clipboard_history,
+    save_config,
+    save_usage_stats, set_bluetooth_state, show_window, start_background_controller,
+    stop_timer_alert, sync_backdrop,
     sync_launch_at_login,
     sysmon::{CpuSample, SystemSnapshot, sample_system},
     toggle_mute, trim_process_memory, update_global_hotkey,
 };
 use gpui::*;
 use crate::theme::*;
+use crate::views::timer::{ClockState, ClockTab};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ViewMode {
@@ -37,7 +41,33 @@ enum ViewMode {
     SystemMonitor,
     ColorResult,
     QrResult,
+    Timer,
     Settings,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ContextAction {
+    RunAsAdmin,
+    OpenLocation,
+    CopyPath,
+}
+
+impl ContextAction {
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::RunAsAdmin => "Run as Administrator",
+            Self::OpenLocation => "Open File Location",
+            Self::CopyPath => "Copy Path",
+        }
+    }
+
+    pub(crate) fn badge(self) -> &'static str {
+        match self {
+            Self::RunAsAdmin => "UAC",
+            Self::OpenLocation => "DIR",
+            Self::CopyPath => "CPY",
+        }
+    }
 }
 
 struct CutyLauncher {
@@ -64,11 +94,16 @@ struct CutyLauncher {
     matches: Vec<ResolvedEntry>,
     selected_index: usize,
     scroll_offset: usize,
+    action_menu_open: bool,
+    action_menu_index: usize,
     cursor_visible: bool,
     settings_scroll: ScrollHandle,
     error_message: Option<String>,
+    clock: ClockState,
     _blink_task: Option<Task<()>>,
     _sysmon_task: Option<Task<()>>,
+    _clock_tick_task: Option<Task<()>>,
+    _timer_alarm_task: Option<Task<()>>,
 }
 
 impl CutyLauncher {
@@ -87,7 +122,8 @@ impl CutyLauncher {
             sync_launch_at_login(config.launch_at_login);
         }
 
-        let items = discover_apps();
+        let mut items = discover_apps();
+        merge_folder_shortcuts(&mut items, &config.folders);
         let usage = load_usage_stats();
         let rates = load_cached_rates();
         let mut clipboard = load_clipboard_history();
@@ -221,11 +257,16 @@ impl CutyLauncher {
             matches: Vec::new(),
             selected_index: 0,
             scroll_offset: 0,
+            action_menu_open: false,
+            action_menu_index: 0,
             cursor_visible: true,
             settings_scroll: ScrollHandle::new(),
             error_message,
+            clock: ClockState::default(),
             _blink_task: None,
             _sysmon_task: None,
+            _clock_tick_task: None,
+            _timer_alarm_task: None,
         };
         launcher.recompute_matches();
         if start_hidden {
@@ -374,8 +415,12 @@ impl CutyLauncher {
     fn hide(&mut self, cx: &mut Context<Self>) {
         self.is_visible = false;
         self.view_mode = ViewMode::Launcher;
+        self.action_menu_open = false;
+        self.action_menu_index = 0;
         self._blink_task = None;
         self._sysmon_task = None;
+        self._clock_tick_task = None;
+        stop_timer_alert();
         self.qr_results = Vec::new();
         self.sysmon.top_processes = Vec::new();
         self.bt_state = None;
@@ -391,11 +436,14 @@ impl CutyLauncher {
     fn show(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.is_visible = true;
         self.view_mode = ViewMode::Launcher;
+        self.action_menu_open = false;
+        self.action_menu_index = 0;
         self.input.clear();
         self.error_message = None;
         self.cursor_visible = true;
         self.recompute_matches();
         self.start_blink_task(cx);
+        self.ensure_clock_tick_task(cx);
         if let Some(hwnd) = self.hwnd {
             show_window(hwnd);
             sync_backdrop(hwnd, self.config.backdrop.alpha());
@@ -414,7 +462,10 @@ impl CutyLauncher {
     }
 
     fn reload_apps(&mut self, cx: &mut Context<Self>) {
-        self.items = discover_apps();
+        self.config = load_or_create_config();
+        let mut items = discover_apps();
+        merge_folder_shortcuts(&mut items, &self.config.folders);
+        self.items = items;
         self.input.clear();
         self.recompute_matches();
 
@@ -451,6 +502,69 @@ impl CutyLauncher {
         );
         self.selected_index = 0;
         self.scroll_offset = 0;
+        self.action_menu_open = false;
+        self.action_menu_index = 0;
+    }
+
+    pub(crate) fn selected_context_actions(&self) -> Vec<ContextAction> {
+        let Some(entry) = self.matches.get(self.selected_index) else {
+            return Vec::new();
+        };
+        let ItemAction::Launch(target) = &entry.item.action else {
+            return Vec::new();
+        };
+
+        let mut actions = Vec::with_capacity(3);
+        let is_uri = target.contains("://") || target.ends_with(':');
+        let is_dir = std::path::Path::new(target).is_dir();
+        if !is_uri && !is_dir {
+            actions.push(ContextAction::RunAsAdmin);
+        }
+        if resolve_target_path(target).is_some() {
+            actions.push(ContextAction::OpenLocation);
+        }
+        actions.push(ContextAction::CopyPath);
+        actions
+    }
+
+    pub(crate) fn execute_context_action(&mut self, action: ContextAction, cx: &mut Context<Self>) {
+        self.action_menu_open = false;
+        self.action_menu_index = 0;
+
+        let Some(entry) = self.matches.get(self.selected_index).cloned() else {
+            cx.notify();
+            return;
+        };
+        let ItemAction::Launch(target) = entry.item.action else {
+            cx.notify();
+            return;
+        };
+
+        let result = match action {
+            ContextAction::RunAsAdmin => {
+                let res = launch_target_as_admin(&target);
+                if res.is_ok() {
+                    self.usage.record_launch(&entry.item.id);
+                    save_usage_stats(&self.usage);
+                }
+                res
+            }
+            ContextAction::OpenLocation => open_file_location(&target),
+            ContextAction::CopyPath => {
+                let path_text = resolve_target_path(&target)
+                    .map(|p| p.to_string_lossy().into_owned())
+                    .unwrap_or(target);
+                copy_to_clipboard(&path_text)
+            }
+        };
+
+        match result {
+            Ok(()) => self.hide(cx),
+            Err(err) => {
+                self.error_message = Some(err);
+                cx.notify();
+            }
+        }
     }
 
     fn start_color_pick(&mut self, cx: &mut Context<Self>) {
@@ -670,6 +784,15 @@ impl CutyLauncher {
                 self.error_message = None;
                 cx.notify();
             }
+            ItemAction::OpenTimer => {
+                self.open_clock_view(ClockTab::Timer, cx);
+            }
+            ItemAction::StartTimer { seconds, label } => {
+                self.start_countdown_timer(seconds, label, cx);
+            }
+            ItemAction::OpenStopwatch => {
+                self.open_clock_view(ClockTab::Stopwatch, cx);
+            }
             ItemAction::OpenSettings => {
                 self.view_mode = ViewMode::Settings;
                 self.selected_index = 0;
@@ -738,11 +861,57 @@ impl CutyLauncher {
                 self.handle_clipboard_key_down(key, mods, &event.keystroke.key_char, cx);
                 return;
             }
+            ViewMode::Timer => {
+                self.handle_timer_key_down(key, cx);
+                return;
+            }
             ViewMode::Launcher => {}
+        }
+
+        if self.action_menu_open {
+            let actions = self.selected_context_actions();
+            if actions.is_empty() {
+                self.action_menu_open = false;
+                self.action_menu_index = 0;
+                cx.notify();
+                return;
+            }
+            match key {
+                "escape" | "tab" => {
+                    self.action_menu_open = false;
+                    self.action_menu_index = 0;
+                }
+                "up" => {
+                    self.action_menu_index = if self.action_menu_index == 0 {
+                        actions.len() - 1
+                    } else {
+                        self.action_menu_index - 1
+                    };
+                }
+                "down" => {
+                    self.action_menu_index = (self.action_menu_index + 1) % actions.len();
+                }
+                "enter" | "return" => {
+                    let action = actions[self.action_menu_index.min(actions.len() - 1)];
+                    self.execute_context_action(action, cx);
+                    return;
+                }
+                _ => {}
+            }
+            cx.notify();
+            return;
         }
 
         if mods.control && !mods.alt && !mods.platform {
             match key.to_ascii_lowercase().as_str() {
+                "enter" | "return" => {
+                    if !self.selected_context_actions().is_empty() {
+                        self.action_menu_open = true;
+                        self.action_menu_index = 0;
+                        cx.notify();
+                    }
+                    return;
+                }
                 "a" => {
                     self.input.select_all();
                     cx.notify();
@@ -794,6 +963,12 @@ impl CutyLauncher {
             "escape" => {
                 self.hide(cx);
                 return;
+            }
+            "tab" if !mods.control && !mods.alt && !mods.platform => {
+                if !self.selected_context_actions().is_empty() {
+                    self.action_menu_open = true;
+                    self.action_menu_index = 0;
+                }
             }
             "backspace" => {
                 if self.input.backspace() {
@@ -863,6 +1038,7 @@ impl Render for CutyLauncher {
                     ViewMode::SystemMonitor => self.render_sysmon_view(cx),
                     ViewMode::ColorResult => self.render_color_result_view(cx),
                     ViewMode::QrResult => self.render_qr_result_view(cx),
+                    ViewMode::Timer => self.render_timer_view(cx),
                     ViewMode::Launcher => unreachable!(),
                 };
                 div()
@@ -893,6 +1069,17 @@ impl Render for CutyLauncher {
                     .size_full()
                     .child(content),
             )
+    }
+}
+
+fn merge_folder_shortcuts(items: &mut Vec<LauncherItem>, folders: &[(String, String)]) {
+    for (name, path) in folders {
+        items.push(LauncherItem {
+            id: format!("folder:{path}"),
+            title: name.clone(),
+            subtitle: "Folder".to_owned(),
+            action: ItemAction::Launch(path.clone()),
+        });
     }
 }
 
