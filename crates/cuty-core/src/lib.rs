@@ -4,12 +4,14 @@ pub mod color;
 pub mod config;
 pub mod currency;
 pub mod input;
+pub mod notes;
 pub mod quicklinks;
 pub mod search;
 pub mod symbols;
 pub mod timer;
 
 pub use config::{BackdropMode, Config, SizePreset, ThemePreset};
+pub use notes::{Note, TextArea, resolve_note_query};
 pub use quicklinks::{
     Quicklink, QuicklinkKind, default_name_for_target, expand_quicklink_url, format_aliases,
     link_subtitle, next_quicklink_id, normalize_target, normalize_url, parse_aliases,
@@ -30,6 +32,8 @@ pub enum ItemAction {
     CaptureScreenshot,
     OpenSystemMonitor,
     OpenClipboard,
+    OpenNotes,
+    CreateQuickNote(String),
     OpenTimer,
     StartTimer {
         seconds: u64,

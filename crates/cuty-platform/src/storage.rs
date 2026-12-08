@@ -1,8 +1,9 @@
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use cuty_core::clipboard::ClipboardHistory;
-use cuty_core::{Config, UsageStats};
+use cuty_core::{Config, Note, UsageStats};
 
 /// Saves user configuration to `%APPDATA%\cuty\config.toml`.
 pub fn save_config(config: &Config) {
@@ -170,4 +171,164 @@ fn usage_stats_path() -> Option<PathBuf> {
     std::env::var("APPDATA")
         .ok()
         .map(|dir| PathBuf::from(dir).join("cuty").join("usage.tsv"))
+}
+
+/// Returns `%APPDATA%\cuty\notes`.
+pub fn notes_dir() -> Option<PathBuf> {
+    std::env::var("APPDATA")
+        .ok()
+        .map(|dir| PathBuf::from(dir).join("cuty").join("notes"))
+}
+
+/// Generates a unique timestamp-based note identifier (`note-<epoch_millis>`).
+pub fn new_note_id() -> String {
+    let millis = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    format!("note-{millis}")
+}
+
+/// Returns the current Unix epoch time in seconds.
+pub fn now_epoch_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+/// Loads all `.md` notes from `%APPDATA%\cuty\notes\`, sorted pinned-first then newest-first.
+pub fn load_notes() -> Vec<Note> {
+    let Some(dir) = notes_dir() else {
+        return Vec::new();
+    };
+    load_notes_from_dir(&dir)
+}
+
+/// Persists a single note to `%APPDATA%\cuty\notes\<id>.md`.
+pub fn save_note(note: &Note) {
+    let Some(dir) = notes_dir() else {
+        return;
+    };
+    save_note_in_dir(&dir, note);
+}
+
+/// Deletes `%APPDATA%\cuty\notes\<id>.md` if `id` is a valid note filename stem.
+pub fn delete_note_file(id: &str) {
+    let Some(dir) = notes_dir() else {
+        return;
+    };
+    delete_note_in_dir(&dir, id);
+}
+
+fn is_safe_note_id(id: &str) -> bool {
+    !id.is_empty()
+        && !id.contains('/')
+        && !id.contains('\\')
+        && !id.contains("..")
+        && !id.contains('\0')
+}
+
+fn load_notes_from_dir(dir: &Path) -> Vec<Note> {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut notes = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("md"))
+        {
+            continue;
+        }
+        let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        if !is_safe_note_id(stem) {
+            continue;
+        }
+        let Ok(content) = fs::read_to_string(&path) else {
+            continue;
+        };
+        let updated_at = entry
+            .metadata()
+            .ok()
+            .and_then(|m| m.modified().ok())
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        notes.push(Note::from_markdown(stem.to_owned(), &content, updated_at));
+    }
+    sort_notes(&mut notes);
+    notes
+}
+
+fn save_note_in_dir(dir: &Path, note: &Note) {
+    if !is_safe_note_id(&note.id) {
+        return;
+    }
+    let _ = fs::create_dir_all(dir);
+    let path = dir.join(format!("{}.md", note.id));
+    let _ = fs::write(path, note.to_markdown());
+}
+
+fn delete_note_in_dir(dir: &Path, id: &str) {
+    if !is_safe_note_id(id) {
+        return;
+    }
+    let path = dir.join(format!("{id}.md"));
+    let _ = fs::remove_file(path);
+}
+
+fn sort_notes(notes: &mut [Note]) {
+    notes.sort_unstable_by(|a, b| {
+        b.pinned
+            .cmp(&a.pinned)
+            .then_with(|| b.updated_at.cmp(&a.updated_at))
+            .then_with(|| b.id.cmp(&a.id))
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn saves_loads_and_deletes_markdown_notes_safely() {
+        let dir = std::env::temp_dir().join(format!("cuty_notes_test_{}", new_note_id()));
+        let _ = fs::remove_dir_all(&dir);
+
+        let n1 = Note {
+            id: "note-a".into(),
+            title: String::new(),
+            body: "Plain note body".into(),
+            pinned: false,
+            updated_at: 100,
+        };
+        let n2 = Note {
+            id: "note-b".into(),
+            title: "Pinned".into(),
+            body: "Important".into(),
+            pinned: true,
+            updated_at: 50,
+        };
+        save_note_in_dir(&dir, &n1);
+        save_note_in_dir(&dir, &n2);
+
+        let loaded = load_notes_from_dir(&dir);
+        assert_eq!(loaded.len(), 2);
+        assert_eq!(loaded[0].id, "note-b");
+        assert!(loaded[0].pinned);
+        assert_eq!(loaded[1].id, "note-a");
+        assert_eq!(loaded[1].body, "Plain note body");
+
+        assert!(!is_safe_note_id("../evil"));
+        assert!(!is_safe_note_id("a\\b"));
+
+        delete_note_in_dir(&dir, "note-a");
+        assert_eq!(load_notes_from_dir(&dir).len(), 1);
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

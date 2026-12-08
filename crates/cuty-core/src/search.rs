@@ -4,7 +4,7 @@ use std::sync::OnceLock;
 
 use crate::currency::DollarRates;
 use crate::quicklinks::{expand_quicklink_url, link_subtitle};
-use crate::{ItemAction, LauncherItem, ResolvedEntry, calc, color, currency, symbols, timer};
+use crate::{ItemAction, LauncherItem, ResolvedEntry, calc, color, currency, notes, symbols, timer};
 
 /// Tracks how often each item id has been launched so frequent apps rank higher.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -56,9 +56,21 @@ pub struct MatchResult<'a> {
 }
 
 /// Built-in Cuty commands searchable directly alongside applications (cached once).
-fn builtin_commands() -> &'static [LauncherItem; 14] {
-    static COMMANDS: OnceLock<[LauncherItem; 14]> = OnceLock::new();
+fn builtin_commands() -> &'static [LauncherItem; 15] {
+    static COMMANDS: OnceLock<[LauncherItem; 15]> = OnceLock::new();
     COMMANDS.get_or_init(|| [
+        LauncherItem {
+            id: "cmd:notes".into(),
+            title: "Notes".into(),
+            subtitle: "Simple scratchpad & Markdown notes".into(),
+            aliases: vec![
+                "notas".into(),
+                "scratchpad".into(),
+                "apuntes".into(),
+                "quick note".into(),
+            ],
+            action: ItemAction::OpenNotes,
+        },
         LauncherItem {
             id: "cmd:quicklink:create".into(),
             title: "Create Quicklink".into(),
@@ -184,7 +196,7 @@ pub fn resolve_query(
         return fuzzy_search(apps, "", usage)
             .into_iter()
             .map(|m| ResolvedEntry {
-                item: m.item.clone(),
+                item: clone_for_display(m.item),
                 matched_indices: Vec::new(),
             })
             .collect();
@@ -270,6 +282,14 @@ pub fn resolve_query(
         });
     }
 
+    // 4c. Quick note capture (`note <text>` / `nota <text>`).
+    if let Some(item) = notes::resolve_note_query(trimmed) {
+        entries.push(ResolvedEntry {
+            item,
+            matched_indices: Vec::new(),
+        });
+    }
+
     // 5. Unified single-pass scored ranking across apps, built-in commands, and symbols/emojis.
     let query_chars: Vec<char> = trimmed.chars().flat_map(char::to_lowercase).collect();
     let commands = builtin_commands();
@@ -280,7 +300,7 @@ pub fn resolve_query(
             ranked.push((
                 score + usage_boost(usage.launch_count(&item.id)),
                 ResolvedEntry {
-                    item: item.clone(),
+                    item: clone_for_display(item),
                     matched_indices,
                 },
             ));
@@ -415,6 +435,17 @@ fn cmp_ignore_case(a: &str, b: &str) -> Ordering {
             (None, Some(_)) => return Ordering::Less,
             (Some(_), None) => return Ordering::Greater,
         }
+    }
+}
+
+/// Clones a [`LauncherItem`] for UI rendering without copying search-only `aliases`.
+fn clone_for_display(item: &LauncherItem) -> LauncherItem {
+    LauncherItem {
+        id: item.id.clone(),
+        title: item.title.clone(),
+        subtitle: item.subtitle.clone(),
+        aliases: Vec::new(),
+        action: item.action.clone(),
     }
 }
 

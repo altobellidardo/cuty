@@ -8,7 +8,8 @@ use cuty_platform::{
 };
 use gpui::*;
 
-use crate::components::{caret, keycap};
+use crate::components::{keycap, render_windowed_text_input};
+use crate::icons::{IconName, render_inline_icon, render_vector_badge};
 use crate::theme::*;
 use crate::{CutyLauncher, PendingQueryLink, ViewMode};
 
@@ -418,9 +419,16 @@ impl CutyLauncher {
         let kind_buttons = QuicklinkKind::ALL.into_iter().enumerate().map(|(idx, kind)| {
             let active = form.kind == kind;
             let is_focus_active = active && kind_focused;
-            let icon = match kind {
-                QuicklinkKind::Folder => "▤",
-                QuicklinkKind::Link => "↗",
+            let icon_name = match kind {
+                QuicklinkKind::Folder => IconName::Folder,
+                QuicklinkKind::Link => IconName::Link,
+            };
+            let icon_color = if is_focus_active {
+                0x09090b
+            } else if active {
+                p.accent
+            } else {
+                0xa1a1aa
             };
             div()
                 .id(("ql-kind-btn", idx))
@@ -474,7 +482,7 @@ impl CutyLauncher {
                 } else {
                     rgb(0xa1a1aa)
                 })
-                .child(icon)
+                .child(render_inline_icon(icon_name, 13.0, icon_color))
                 .child(kind.label())
         });
 
@@ -1084,12 +1092,13 @@ impl CutyLauncher {
             cuty_core::SizePreset::Standard => 50,
             cuty_core::SizePreset::Large => 60,
         };
-        let filter_display = render_inline_input(
+        let filter_display = render_windowed_text_input(
             &self.quicklink_manager.filter,
             "Filter quicklinks by name, path, URL, or alias...",
             true,
             self.cursor_visible,
             filter_max_chars,
+            false,
             p,
         );
 
@@ -1134,21 +1143,10 @@ impl CutyLauncher {
                             .into_any_element()
                     } else {
                         let fallback = match ql.kind {
-                            QuicklinkKind::Folder => "▤",
-                            QuicklinkKind::Link => "↗",
+                            QuicklinkKind::Folder => IconName::Folder,
+                            QuicklinkKind::Link => IconName::Link,
                         };
-                        div()
-                            .flex()
-                            .flex_shrink_0()
-                            .size(px(20.0))
-                            .items_center()
-                            .justify_center()
-                            .rounded_sm()
-                            .bg(rgb(p.elevated))
-                            .text_xs()
-                            .text_color(rgb(p.accent))
-                            .child(fallback)
-                            .into_any_element()
+                        render_vector_badge(fallback, p)
                     };
                     let alias_preview = if ql.aliases.is_empty() {
                         ql.target.clone()
@@ -1328,12 +1326,18 @@ impl CutyLauncher {
                 .children(rows)
         };
 
+        let count = filtered.len();
+        let count_label = if count == 1 {
+            "1 quicklink".to_owned()
+        } else {
+            format!("{count} quicklinks")
+        };
         let footer_status = if let Some(err) = &self.error_message {
             (err.clone(), 0xf87171)
         } else if let Some(status) = &self.quicklink_manager.status_message {
             (status.clone(), 0x34d399)
         } else {
-            (format!("{} quicklinks", filtered.len()), 0xa1a1aa)
+            (count_label, 0xa1a1aa)
         };
 
         div()
@@ -1540,12 +1544,13 @@ fn render_text_field(
             rgb(p.hover)
         })
         .overflow_hidden()
-        .child(render_inline_input(
+        .child(render_windowed_text_input(
             input,
             placeholder,
             is_focused,
             cursor_visible,
             max_visible_chars,
+            false,
             p,
         ));
 
@@ -1554,104 +1559,4 @@ fn render_text_field(
     } else {
         base.border_1().border_color(rgb(p.subtle_border))
     }
-}
-
-fn render_inline_input(
-    input: &TextInput,
-    placeholder: &'static str,
-    is_focused: bool,
-    cursor_visible: bool,
-    max_visible_chars: usize,
-    p: ThemePalette,
-) -> Div {
-    let mut row = div()
-        .flex()
-        .flex_1()
-        .min_w_0()
-        .overflow_hidden()
-        .items_center()
-        .text_sm()
-        .text_color(rgb(0xf4f4f5));
-
-    if input.is_empty() {
-        if is_focused {
-            row = row.child(caret(cursor_visible, p.accent));
-        }
-        return row.child(div().text_color(rgb(0x8e8e99)).child(placeholder));
-    }
-
-    let chars: Vec<char> = input.text().chars().collect();
-    let total = chars.len();
-    let max_chars = max_visible_chars.max(12);
-
-    // Keep the active cursor inside the visible horizontal window so long Windows paths/URLs
-    // never push the caret off-screen.
-    let (win_start, win_end) = if total <= max_chars {
-        (0, total)
-    } else {
-        let cursor = input.cursor().min(total);
-        let right_pad = (max_chars / 5).max(3);
-        let mut end = (cursor + right_pad).min(total);
-        let start = end.saturating_sub(max_chars);
-        if end - start < max_chars {
-            end = (start + max_chars).min(total);
-        }
-        (start, end)
-    };
-
-    if win_start > 0 {
-        row = row.child(div().text_color(rgb(0xa1a1aa)).child("…"));
-    }
-
-    let slice_str = |from: usize, to: usize| -> String {
-        if from >= to {
-            String::new()
-        } else {
-            chars[from..to].iter().collect()
-        }
-    };
-
-    if let Some((sel_start, sel_end)) = input.selection_range() {
-        let s = sel_start.clamp(win_start, win_end);
-        let e = sel_end.clamp(win_start, win_end);
-        let before = slice_str(win_start, s);
-        let selected = slice_str(s, e);
-        let after = slice_str(e, win_end);
-
-        if !before.is_empty() {
-            row = row.child(before);
-        }
-        if !selected.is_empty() {
-            row = row.child(
-                div()
-                    .rounded_sm()
-                    .bg(rgb(p.accent))
-                    .text_color(rgb(0x09090b))
-                    .child(selected),
-            );
-        }
-        if !after.is_empty() {
-            row = row.child(after);
-        }
-    } else {
-        let c = input.cursor().clamp(win_start, win_end);
-        let before = slice_str(win_start, c);
-        let after = slice_str(c, win_end);
-
-        if !before.is_empty() {
-            row = row.child(before);
-        }
-        if is_focused {
-            row = row.child(caret(cursor_visible, p.accent));
-        }
-        if !after.is_empty() {
-            row = row.child(after);
-        }
-    }
-
-    if win_end < total {
-        row = row.child(div().text_color(rgb(0xa1a1aa)).child("…"));
-    }
-
-    row
 }

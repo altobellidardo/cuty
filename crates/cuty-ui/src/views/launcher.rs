@@ -3,6 +3,7 @@ use cuty_platform::BluetoothState;
 use gpui::*;
 
 use crate::components::{caret, enter_action_label, keycap, render_highlighted_title, render_row_icon};
+use crate::icons::{IconName, render_vector_badge};
 use crate::theme::*;
 use crate::{ContextAction, CutyLauncher};
 
@@ -16,7 +17,15 @@ impl CutyLauncher {
     ) -> Stateful<Div> {
         let p = self.palette();
         let item = &entry.item;
-        let icon_el = render_row_icon(item, self.icons.get(&item.id), p);
+        let icon_el = if item.action == ItemAction::ToggleMute {
+            let icon = match self.audio_state {
+                Some(state) if !state.muted => IconName::VolumeOn,
+                _ => IconName::VolumeOff,
+            };
+            render_vector_badge(icon, p)
+        } else {
+            render_row_icon(item, self.icons.get(&item.id), p)
+        };
 
         let subtitle_el: AnyElement = if item.action == ItemAction::ToggleBluetooth {
             let (label, dot_color, bg_color, border_color, text_color) =
@@ -48,6 +57,68 @@ impl CutyLauncher {
                         None => ("System", 0x71717a, p.elevated, p.subtle_border, 0x71717a),
                     }
                 };
+
+            div()
+                .flex()
+                .items_center()
+                .gap_1p5()
+                .px_2()
+                .py_0p5()
+                .rounded_full()
+                .bg(rgb(bg_color))
+                .border_1()
+                .border_color(rgb(border_color))
+                .child(div().size(px(6.0)).rounded_full().bg(rgb(dot_color)))
+                .child(
+                    div()
+                        .text_xs()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(text_color))
+                        .child(label),
+                )
+                .into_any_element()
+        } else if item.action == ItemAction::ToggleMute {
+            let (label, dot_color, bg_color, border_color, text_color): (
+                String,
+                u32,
+                u32,
+                u32,
+                u32,
+            ) = if self.audio_busy && self.audio_state.is_none() {
+                (
+                    "Checking...".to_owned(),
+                    0x71717a,
+                    p.elevated,
+                    p.subtle_border,
+                    0xa1a1aa,
+                )
+            } else if let Some(state) = self.audio_state {
+                if state.muted {
+                    (
+                        "MUTED".to_owned(),
+                        0xf87171,
+                        p.elevated,
+                        0x7f1d1d,
+                        0xfca5a5,
+                    )
+                } else {
+                    (
+                        format!("{}%", state.volume_percent),
+                        0x34d399,
+                        p.active_row_bg,
+                        p.active_row_border,
+                        0x34d399,
+                    )
+                }
+            } else {
+                (
+                    "Audio".to_owned(),
+                    0x71717a,
+                    p.elevated,
+                    p.subtle_border,
+                    0xa1a1aa,
+                )
+            };
 
             div()
                 .flex()
@@ -423,6 +494,7 @@ impl CutyLauncher {
     pub(crate) fn render_launcher_view(&mut self, cx: &mut Context<Self>) -> Div {
         let p = self.palette();
             self.maybe_refresh_bluetooth(cx);
+            self.maybe_refresh_audio(cx);
             let visible_rows = self.visible_rows();
             let list_h = list_height(self.config.size);
             let total_matches = self.matches.len();
@@ -555,18 +627,7 @@ impl CutyLauncher {
                         .flex_shrink_0()
                         .into_any_element()
                 } else {
-                    div()
-                        .flex()
-                        .flex_shrink_0()
-                        .size(px(20.0))
-                        .items_center()
-                        .justify_center()
-                        .rounded_sm()
-                        .bg(rgb(p.elevated))
-                        .text_xs()
-                        .text_color(rgb(p.accent))
-                        .child("↗")
-                        .into_any_element()
+                    render_vector_badge(IconName::Link, p)
                 };
 
                 div()

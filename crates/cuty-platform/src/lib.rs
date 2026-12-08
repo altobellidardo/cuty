@@ -20,12 +20,13 @@ pub use folder_dialog::pick_folder_blocking;
 pub use icons::load_or_fetch_favicons;
 pub use picker::pick_screen_color_blocking;
 pub use storage::{
-    config_path, load_clipboard_history, load_or_create_config, load_usage_stats,
-    save_clipboard_history, save_config, save_usage_stats, sync_launch_at_login,
+    config_path, delete_note_file, load_clipboard_history, load_notes, load_or_create_config,
+    load_usage_stats, new_note_id, notes_dir, now_epoch_secs, save_clipboard_history, save_config,
+    save_note, save_usage_stats, sync_launch_at_login,
 };
 pub use system::{
-    BluetoothState, get_bluetooth_state, play_timer_alert, set_bluetooth_state, stop_timer_alert,
-    toggle_mute,
+    AudioMuteState, BluetoothState, get_audio_mute_state, get_bluetooth_state, play_timer_alert,
+    set_audio_mute, set_bluetooth_state, stop_timer_alert, toggle_mute,
 };
 pub use tray::{
     BackgroundEvent, cleanup_tray, parse_hotkey, start_background_controller, update_global_hotkey,

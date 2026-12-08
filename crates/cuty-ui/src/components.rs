@@ -1,9 +1,10 @@
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 
-use cuty_core::{ItemAction, LauncherItem, ResolvedEntry};
+use cuty_core::{ItemAction, LauncherItem, ResolvedEntry, input::TextInput};
 use gpui::*;
 
+use crate::icons::{IconName, render_vector_badge};
 use crate::theme::ThemePalette;
 
 fn google_g_icon() -> Arc<Image> {
@@ -122,45 +123,55 @@ pub fn render_row_icon(
             .into_any_element();
     }
 
-    let badge = match &item.action {
-        ItemAction::CopyToClipboard(_) if item.id.starts_with("calc:") => "=".to_owned(),
-        ItemAction::CopyToClipboard(_) if item.id.starts_with("fx:") => "$".to_owned(),
-        ItemAction::CopyToClipboard(_) => "✦".to_owned(),
-        ItemAction::ToggleBluetooth => "ᛒ".to_owned(),
-        ItemAction::ToggleMute => "♪".to_owned(),
-        ItemAction::OpenUrl(_) | ItemAction::PromptQuicklinkQuery { .. } => "↗".to_owned(),
-        ItemAction::PickScreenColor => "◉".to_owned(),
-        ItemAction::ScanScreenQr => "⊞".to_owned(),
-        ItemAction::CaptureScreenshot => "▣".to_owned(),
-        ItemAction::OpenSystemMonitor => "⚡".to_owned(),
-        ItemAction::OpenClipboard => "⧉".to_owned(),
-        ItemAction::OpenTimer | ItemAction::StartTimer { .. } | ItemAction::OpenStopwatch => {
-            "⏱".to_owned()
-        }
-        ItemAction::CreateQuicklink => "+".to_owned(),
-        ItemAction::ManageQuicklinks => "≡".to_owned(),
-        ItemAction::OpenSettings => "⚙".to_owned(),
-        ItemAction::OpenConfig | ItemAction::ReloadApps => "⌘".to_owned(),
-        ItemAction::Launch(_) if item.id.starts_with("ql:") => "▤".to_owned(),
-        ItemAction::Launch(_) => item
-            .title
-            .chars()
-            .next()
-            .map(|c| c.to_uppercase().to_string())
-            .unwrap_or_else(|| "·".to_owned()),
+    let vector_icon = match &item.action {
+        ItemAction::CopyToClipboard(_) if item.id.starts_with("calc:") => Some(IconName::Calculator),
+        ItemAction::CopyToClipboard(_) if item.id.starts_with("fx:") => Some(IconName::Dollar),
+        ItemAction::CopyToClipboard(_) => Some(IconName::Sparkles),
+        ItemAction::ToggleBluetooth => Some(IconName::Bluetooth),
+        ItemAction::ToggleMute => Some(IconName::VolumeOff),
+        ItemAction::OpenUrl(_) | ItemAction::PromptQuicklinkQuery { .. } => Some(IconName::Link),
+        ItemAction::PickScreenColor => Some(IconName::Pipette),
+        ItemAction::ScanScreenQr => Some(IconName::QrCode),
+        ItemAction::CaptureScreenshot => Some(IconName::Screenshot),
+        ItemAction::OpenSystemMonitor => Some(IconName::Activity),
+        ItemAction::OpenClipboard => Some(IconName::Clipboard),
+        ItemAction::OpenNotes | ItemAction::CreateQuickNote(_) => Some(IconName::Notes),
+        ItemAction::OpenTimer | ItemAction::StartTimer { .. } => Some(IconName::Timer),
+        ItemAction::OpenStopwatch => Some(IconName::Stopwatch),
+        ItemAction::CreateQuicklink => Some(IconName::Plus),
+        ItemAction::ManageQuicklinks => Some(IconName::Bookmarks),
+        ItemAction::OpenSettings => Some(IconName::Settings),
+        ItemAction::OpenConfig => Some(IconName::FileCode),
+        ItemAction::ReloadApps => Some(IconName::Refresh),
+        ItemAction::Launch(_) if item.id.starts_with("ql:") => Some(IconName::Folder),
+        ItemAction::Launch(_) => None,
     };
+
+    if let Some(icon) = vector_icon {
+        return render_vector_badge(icon, p);
+    }
+
+    let initial = item
+        .title
+        .chars()
+        .next()
+        .map(|c| c.to_uppercase().to_string())
+        .unwrap_or_else(|| "·".to_owned());
 
     div()
         .flex()
         .flex_shrink_0()
-        .size(px(20.0))
+        .size(px(22.0))
         .items_center()
         .justify_center()
-        .rounded_sm()
+        .rounded_md()
         .bg(rgb(p.elevated))
+        .border_1()
+        .border_color(rgb(p.subtle_border))
         .text_xs()
+        .font_weight(FontWeight::SEMIBOLD)
         .text_color(rgb(p.accent))
-        .child(badge)
+        .child(initial)
         .into_any_element()
 }
 
@@ -172,10 +183,12 @@ pub fn enter_action_label(entry: Option<&ResolvedEntry>) -> &'static str {
         ItemAction::Launch(_)
         | ItemAction::OpenSettings
         | ItemAction::OpenClipboard
+        | ItemAction::OpenNotes
         | ItemAction::OpenTimer
         | ItemAction::OpenStopwatch
         | ItemAction::OpenSystemMonitor
         | ItemAction::ManageQuicklinks => "Open",
+        ItemAction::CreateQuickNote(_) => "Save",
         ItemAction::CreateQuicklink => "Create",
         ItemAction::StartTimer { .. } => "Start",
         ItemAction::PickScreenColor => "Pick",
@@ -201,5 +214,110 @@ pub fn keycap(label: &'static str, p: ThemePalette) -> Div {
         .text_xs()
         .text_color(rgb(0xd4d4d8))
         .child(label)
+}
+
+/// Renders a single-line [`TextInput`] with a cursor-tracking horizontal viewport window
+/// (`…` indicators when clipped), WCAG AA placeholder contrast, selection highlight, and caret.
+pub fn render_windowed_text_input(
+    input: &TextInput,
+    placeholder: &'static str,
+    is_focused: bool,
+    cursor_visible: bool,
+    max_visible_chars: usize,
+    compact_text: bool,
+    p: ThemePalette,
+) -> Div {
+    let base = div()
+        .flex()
+        .flex_1()
+        .min_w_0()
+        .overflow_hidden()
+        .items_center()
+        .text_color(rgb(0xf4f4f5));
+    let mut row = if compact_text {
+        base.text_xs()
+    } else {
+        base.text_sm()
+    };
+
+    if input.is_empty() {
+        if is_focused {
+            row = row.child(caret(cursor_visible, p.accent));
+        }
+        return row.child(div().text_color(rgb(0x8e8e99)).child(placeholder));
+    }
+
+    let chars: Vec<char> = input.text().chars().collect();
+    let total = chars.len();
+    let max_chars = max_visible_chars.max(12);
+
+    let (win_start, win_end) = if total <= max_chars {
+        (0, total)
+    } else {
+        let cursor = input.cursor().min(total);
+        let right_pad = (max_chars / 5).max(3);
+        let mut end = (cursor + right_pad).min(total);
+        let start = end.saturating_sub(max_chars);
+        if end - start < max_chars {
+            end = (start + max_chars).min(total);
+        }
+        (start, end)
+    };
+
+    if win_start > 0 {
+        row = row.child(div().text_color(rgb(0xa1a1aa)).child("…"));
+    }
+
+    let slice_str = |from: usize, to: usize| -> String {
+        if from >= to {
+            String::new()
+        } else {
+            chars[from..to].iter().collect()
+        }
+    };
+
+    if let Some((sel_start, sel_end)) = input.selection_range() {
+        let s = sel_start.clamp(win_start, win_end);
+        let e = sel_end.clamp(win_start, win_end);
+        let before = slice_str(win_start, s);
+        let selected = slice_str(s, e);
+        let after = slice_str(e, win_end);
+
+        if !before.is_empty() {
+            row = row.child(before);
+        }
+        if !selected.is_empty() {
+            row = row.child(
+                div()
+                    .rounded_sm()
+                    .bg(rgb(p.accent))
+                    .text_color(rgb(0x09090b))
+                    .child(selected),
+            );
+        }
+        if !after.is_empty() {
+            row = row.child(after);
+        }
+    } else {
+        let c = input.cursor().clamp(win_start, win_end);
+        let before = slice_str(win_start, c);
+        let after = slice_str(c, win_end);
+
+        if !before.is_empty() {
+            row = row.child(before);
+        }
+        if is_focused {
+            row = row.child(caret(cursor_visible, p.accent));
+        }
+        if !after.is_empty() {
+            row = row.child(after);
+        }
+    }
+
+    if win_end < total {
+        row = row.child(div().text_color(rgb(0xa1a1aa)).child("…"));
+    }
+
+    row
 }
 

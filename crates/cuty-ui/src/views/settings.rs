@@ -478,6 +478,19 @@ impl CutyLauncher {
                                     .text_color(rgb(0xf4f4f5))
                                     .child("Cuty Settings"),
                             ),
+                    )
+                    .child(
+                        div()
+                            .px_2()
+                            .py_0p5()
+                            .rounded_full()
+                            .bg(rgb(p.hover))
+                            .border_1()
+                            .border_color(rgb(p.subtle_border))
+                            .text_xs()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(rgb(0xa1a1aa))
+                            .child(concat!("v", env!("CARGO_PKG_VERSION"))),
                     ),
             )
             .child(

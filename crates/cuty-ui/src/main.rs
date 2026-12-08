@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod components;
+mod icons;
 mod theme;
 mod views;
 
@@ -15,23 +16,23 @@ use cuty_core::{
     currency::DollarRates, expand_quicklink_url, input::TextInput, resolve_query,
 };
 use cuty_platform::{
-    BackgroundEvent, BluetoothState, capture_screen_to_clipboard, cleanup_backdrop, cleanup_tray,
-    config_path, configure_launcher_window, copy_to_clipboard, discover_apps, get_bluetooth_state,
-    hide_window, icons::load_or_extract_icons, launch_target, launch_target_as_admin,
-    load_clipboard_history, load_or_create_config, load_or_fetch_favicons, load_usage_stats,
-    open_file_location, open_in_terminal, pick_screen_color_blocking,
+    AudioMuteState, BackgroundEvent, BluetoothState, capture_screen_to_clipboard, cleanup_backdrop,
+    cleanup_tray, config_path, configure_launcher_window, copy_to_clipboard, discover_apps,
+    get_audio_mute_state, get_bluetooth_state, hide_window, icons::load_or_extract_icons,
+    launch_target, launch_target_as_admin, load_clipboard_history, load_or_create_config,
+    load_or_fetch_favicons, load_usage_stats, open_file_location, open_in_terminal,
+    pick_screen_color_blocking,
     qr::{DetectedQr, scan_screen_qr_codes},
     rates::{load_cached_rates, refresh_rates_if_stale},
     read_from_clipboard, resize_and_center_window, resolve_target_path, save_clipboard_history,
-    save_config,
-    save_usage_stats, set_bluetooth_state, show_window, start_background_controller,
-    stop_timer_alert, sync_backdrop,
-    sync_launch_at_login,
+    save_config, save_usage_stats, set_audio_mute, set_bluetooth_state, show_window,
+    start_background_controller, stop_timer_alert, sync_backdrop, sync_launch_at_login,
     sysmon::{CpuSample, SystemSnapshot, sample_system},
-    toggle_mute, trim_process_memory, update_global_hotkey,
+    trim_process_memory, update_global_hotkey,
 };
 use gpui::*;
 use crate::theme::*;
+use crate::views::notes::NotesState;
 use crate::views::quicklinks::{FormReturnTarget, QuicklinkFormState, QuicklinkManagerState};
 use crate::views::timer::{ClockState, ClockTab};
 
@@ -39,6 +40,7 @@ use crate::views::timer::{ClockState, ClockTab};
 enum ViewMode {
     Launcher,
     Clipboard,
+    Notes,
     SystemMonitor,
     ColorResult,
     QrResult,
@@ -113,6 +115,8 @@ struct CutyLauncher {
     qr_results: Vec<DetectedQr>,
     bt_state: Option<BluetoothState>,
     bt_busy: bool,
+    audio_state: Option<AudioMuteState>,
+    audio_busy: bool,
     usage: UsageStats,
     /// Cached resolved results: recomputed only when `input`, `items`, or `rates` change.
     matches: Vec<ResolvedEntry>,
@@ -125,6 +129,7 @@ struct CutyLauncher {
     settings_scroll: ScrollHandle,
     error_message: Option<String>,
     clock: ClockState,
+    notes_state: NotesState,
     pending_query_link: Option<PendingQueryLink>,
     quicklink_form: QuicklinkFormState,
     quicklink_manager: QuicklinkManagerState,
@@ -150,7 +155,9 @@ impl CutyLauncher {
             sync_launch_at_login(config.launch_at_login);
         }
 
-        let mut items = discover_apps();
+        // Populate quicklinks immediately so the launcher opens at 0ms; discover Start Menu apps
+        // and extract icons/favicons asynchronously on a background thread.
+        let mut items = Vec::with_capacity(config.quicklinks.len());
         merge_quicklinks(&mut items, &config.quicklinks);
         let usage = load_usage_stats();
         let rates = load_cached_rates();
@@ -170,40 +177,54 @@ impl CutyLauncher {
             if let Some(fresh_rates) = fresh {
                 let _ = this.update(cx, |launcher, cx| {
                     launcher.rates = Some(fresh_rates);
-                    launcher.recompute_matches();
-                    cx.notify();
+                    if launcher.is_visible {
+                        launcher.recompute_matches();
+                        cx.notify();
+                    } else {
+                        trim_process_memory();
+                    }
                 });
             }
         })
         .detach();
 
-        let icon_targets: Vec<(String, String)> = items
-            .iter()
-            .filter_map(|item| match &item.action {
-                ItemAction::Launch(target) => Some((item.id.clone(), target.clone())),
-                _ => None,
-            })
-            .collect();
-        let favicon_targets: Vec<(String, String)> = config
-            .quicklinks
-            .iter()
-            .filter(|q| q.kind == QuicklinkKind::Link)
-            .map(|q| (q.id.clone(), q.target.clone()))
-            .collect();
-
-        // Extract/load 32x32 PNG icons and cached link favicons asynchronously (0ms startup delay).
+        let startup_quicklinks = config.quicklinks.clone();
+        // Discover Start Menu apps + extract/load 32x32 PNG icons and cached favicons off the UI thread.
         cx.spawn(async move |this, cx| {
-            let loaded = cx
+            let (discovered, loaded_icons) = cx
                 .background_executor()
                 .spawn(async move {
+                    let mut all_items = discover_apps();
+                    merge_quicklinks(&mut all_items, &startup_quicklinks);
+                    let icon_targets: Vec<(String, String)> = all_items
+                        .iter()
+                        .filter_map(|item| match &item.action {
+                            ItemAction::Launch(target) => Some((item.id.clone(), target.clone())),
+                            _ => None,
+                        })
+                        .collect();
+                    let favicon_targets: Vec<(String, String)> = startup_quicklinks
+                        .iter()
+                        .filter(|q| q.kind == QuicklinkKind::Link)
+                        .map(|q| (q.id.clone(), q.target.clone()))
+                        .collect();
                     let mut icons = load_or_extract_icons(&icon_targets);
                     icons.extend(load_or_fetch_favicons(&favicon_targets));
-                    icons
+                    (all_items, icons)
                 })
                 .await;
             let _ = this.update(cx, |launcher, cx| {
-                launcher.icons = loaded;
-                cx.notify();
+                launcher.items = discovered;
+                // Re-sync quicklinks in case user edited them before startup scan completed.
+                launcher.items.retain(|item| !item.id.starts_with("ql:"));
+                merge_quicklinks(&mut launcher.items, &launcher.config.quicklinks);
+                launcher.icons = loaded_icons;
+                if launcher.is_visible {
+                    launcher.recompute_matches();
+                    cx.notify();
+                } else {
+                    trim_process_memory();
+                }
             });
         })
         .detach();
@@ -292,6 +313,8 @@ impl CutyLauncher {
             qr_results: Vec::new(),
             bt_state: None,
             bt_busy: false,
+            audio_state: None,
+            audio_busy: false,
             usage,
             matches: Vec::new(),
             selected_index: 0,
@@ -303,6 +326,7 @@ impl CutyLauncher {
             settings_scroll: ScrollHandle::new(),
             error_message,
             clock: ClockState::default(),
+            notes_state: NotesState::default(),
             pending_query_link: None,
             quicklink_form: QuicklinkFormState::default(),
             quicklink_manager: QuicklinkManagerState::default(),
@@ -311,7 +335,6 @@ impl CutyLauncher {
             _clock_tick_task: None,
             _timer_alarm_task: None,
         };
-        launcher.recompute_matches();
         if start_hidden {
             if let Some(hwnd) = launcher.hwnd {
                 sync_backdrop(hwnd, 0);
@@ -319,6 +342,7 @@ impl CutyLauncher {
             }
             trim_process_memory();
         } else {
+            launcher.recompute_matches();
             if let Some(hwnd) = launcher.hwnd {
                 sync_backdrop(hwnd, launcher.config.backdrop.alpha());
             }
@@ -342,6 +366,7 @@ impl CutyLauncher {
                             launcher.view_mode,
                             ViewMode::Launcher
                                 | ViewMode::Clipboard
+                                | ViewMode::Notes
                                 | ViewMode::QuicklinkForm
                                 | ViewMode::QuicklinkManager
                         )
@@ -472,10 +497,14 @@ impl CutyLauncher {
         self._sysmon_task = None;
         self._clock_tick_task = None;
         stop_timer_alert();
+        self.matches = Vec::new();
         self.qr_results = Vec::new();
         self.sysmon.top_processes = Vec::new();
+        self.notes_state = NotesState::default();
         self.bt_state = None;
         self.bt_busy = false;
+        self.audio_state = None;
+        self.audio_busy = false;
         if let Some(hwnd) = self.hwnd {
             sync_backdrop(hwnd, 0);
             hide_window(hwnd);
@@ -808,6 +837,64 @@ impl CutyLauncher {
         .detach();
     }
 
+    fn maybe_refresh_audio(&mut self, cx: &mut Context<Self>) {
+        if self.audio_state.is_some()
+            || self.audio_busy
+            || !self
+                .matches
+                .iter()
+                .any(|e| e.item.action == ItemAction::ToggleMute)
+        {
+            return;
+        }
+        self.audio_busy = true;
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { get_audio_mute_state() })
+                .await;
+            let _ = this.update(cx, |launcher, cx| {
+                launcher.audio_busy = false;
+                if let Some(state) = result {
+                    launcher.audio_state = Some(state);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn toggle_mute_inline(&mut self, cx: &mut Context<Self>) {
+        if self.audio_busy {
+            return;
+        }
+        self.audio_busy = true;
+        self.error_message = None;
+        let known = self.audio_state;
+        cx.notify();
+
+        cx.spawn(async move |this, cx| {
+            let updated = cx
+                .background_executor()
+                .spawn(async move {
+                    let currently_muted = match known {
+                        Some(state) => state.muted,
+                        None => get_audio_mute_state().is_some_and(|s| s.muted),
+                    };
+                    set_audio_mute(!currently_muted)
+                })
+                .await;
+            let _ = this.update(cx, |launcher, cx| {
+                launcher.audio_busy = false;
+                if let Some(new_state) = updated {
+                    launcher.audio_state = Some(new_state);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     fn maybe_refresh_bluetooth(&mut self, cx: &mut Context<Self>) {
         if self.bt_state.is_some()
             || self.bt_busy
@@ -919,8 +1006,7 @@ impl CutyLauncher {
                 self.toggle_bluetooth_inline(cx);
             }
             ItemAction::ToggleMute => {
-                toggle_mute();
-                self.hide(cx);
+                self.toggle_mute_inline(cx);
             }
             ItemAction::PickScreenColor => {
                 self.start_color_pick(cx);
@@ -959,6 +1045,12 @@ impl CutyLauncher {
                 self.scroll_offset = 0;
                 self.error_message = None;
                 cx.notify();
+            }
+            ItemAction::OpenNotes => {
+                self.open_notes_view(cx);
+            }
+            ItemAction::CreateQuickNote(text) => {
+                self.create_quick_note_and_hide(text, cx);
             }
             ItemAction::OpenTimer => {
                 self.open_clock_view(ClockTab::Timer, cx);
@@ -1071,6 +1163,10 @@ impl CutyLauncher {
             }
             ViewMode::Clipboard => {
                 self.handle_clipboard_key_down(key, mods, &event.keystroke.key_char, cx);
+                return;
+            }
+            ViewMode::Notes => {
+                self.handle_notes_key_down(key, mods, &event.keystroke.key_char, cx);
                 return;
             }
             ViewMode::Timer => {
@@ -1291,6 +1387,7 @@ impl Render for CutyLauncher {
                 let subview = match self.view_mode {
                     ViewMode::Settings => self.render_settings_view(cx),
                     ViewMode::Clipboard => self.render_clipboard_view(cx),
+                    ViewMode::Notes => self.render_notes_view(cx),
                     ViewMode::SystemMonitor => self.render_sysmon_view(cx),
                     ViewMode::ColorResult => self.render_color_result_view(cx),
                     ViewMode::QrResult => self.render_qr_result_view(cx),
@@ -1341,7 +1438,9 @@ fn main() {
     let config = load_or_create_config();
     let initial_size = config.size;
 
-    Application::new().run(move |cx: &mut App| {
+    Application::new()
+        .with_assets(icons::CutyAssets)
+        .run(move |cx: &mut App| {
         let bounds = Bounds::centered(
             None,
             size(px(window_width(initial_size)), px(window_height(initial_size))),
