@@ -86,14 +86,14 @@ The table records one 60-second run per phase on the release binary on 2026-12-1
 
 | Metric | Cuty (`cuty.exe`) | Notes |
 |---|---|---|
-| **Release Binary Size** | **6.69 MiB** | Single self-contained `.exe` (`opt-level = "s"`, `lto = "fat"`, `codegen-units = 1`, stripped) |
-| **Background-idle working set** | **12.59 MiB median / 12.59 MiB p95** | 60-second capture after a 30-second startup warm-up |
-| **Visible working set** | **22.43 MiB median / 22.50 MiB p95** | 60-second capture with the launcher visible and focused |
-| **Background-idle private bytes** | **29.11 MiB median / 29.11 MiB p95** | Committed private memory |
-| **Visible private bytes** | **36.18 MiB median / 36.26 MiB p95** | Committed private memory |
-| **Background-idle CPU** | **0.055% average / 0.194% p95** | Normalized to all logical processors |
-| **Visible CPU** | **0.402% average / 0.964% p95** | Normalized to all logical processors |
-| **Unit Test Suite (`cuty-core` + `cuty-platform`)** | **55 tests in < 0.05s** | Pure Rust fuzzy search, `{query}` quicklinks, Markdown notes, calculator, currency & Win32 ABI checks |
+| **Release Binary Size** | **6.73 MiB** | Single self-contained `.exe` (`opt-level = "s"`, `lto = "fat"`, `codegen-units = 1`, stripped) |
+| **Background-idle working set** | **6.17 MiB median / 6.30 MiB p95** | 60-second capture after a 30-second startup warm-up |
+| **Visible working set** | **27.64 MiB median / 27.66 MiB p95** | 60-second capture with the launcher visible and focused |
+| **Background-idle private bytes** | **35.95 MiB median / 35.95 MiB p95** | Committed private memory |
+| **Visible private bytes** | **37.39 MiB median / 37.59 MiB p95** | Committed private memory |
+| **Background-idle CPU** | **0.039% average / 0.194% p95** | Normalized to all logical processors |
+| **Visible CPU** | **0.729% average / 1.54% p95** | Normalized to all logical processors |
+| **Unit Test Suite (`cuty-core` + `cuty-platform` + `cuty-ui`)** | **58 tests in < 0.06s** | Pure Rust fuzzy search, `{query}` quicklinks, Markdown notes, calculator, currency, clipboard & Win32 ABI checks |
 
 ### Reproduce resource measurements
 
@@ -116,8 +116,8 @@ Close any other Cuty instances before starting; the script requires exactly one 
 
 | Goal | Implementation & Measured Result |
 |------|----------------------------------|
-| **Low idle memory** | On `hide()`, Cuty drops transient buffers (`Vec::new()`), cancels view-specific async tasks, compacts the process heap (`HeapCompact`), and trims unused working-set pages (`SetProcessWorkingSetSizeEx`). The latest run measured **12.59 MiB working set** and **29.11 MiB private bytes** in the background-idle phase. |
-| **Low Idle CPU** | The latest background-idle capture averaged **0.055% CPU**. There are no polling loops: global hotkeys (`RegisterHotKey`), system tray (`Shell_NotifyIconW`), and clipboard history (`AddClipboardFormatListener`) run on a single Win32 message loop (`GetMessageW`), while cursor blink, clock, and System Monitor timers only exist while their views are visible. |
+| **Low idle memory** | On `hide()`, Cuty drops transient buffers (`Vec::new()`), cancels view-specific async tasks, compacts the process heap (`HeapCompact`), and trims unused working-set pages (`SetProcessWorkingSetSizeEx`). The latest run measured **6.17 MiB working set** and **35.95 MiB private bytes** in the background-idle phase. |
+| **Low Idle CPU** | The latest background-idle capture averaged **0.039% CPU**. There are no polling loops: global hotkeys (`RegisterHotKey`), system tray (`Shell_NotifyIconW`), and clipboard history (`AddClipboardFormatListener`) run on a single Win32 message loop (`GetMessageW`), while cursor blink, clock, and System Monitor timers only exist while their views are visible. |
 | **Native Windows Polish (No Electron)** | Frameless translucent GPUI Direct3D11 window with Win32 DWM attributes (`DWMNCRP_DISABLED`, `DWMWCP_DONOTROUND`, `DWMWA_COLOR_NONE`), optional click-through dimmed Win32 backdrop (`WS_EX_LAYERED`), hidden from Taskbar/`Alt+Tab`, embedded monochrome SVG `AssetSource`, and STA COM `ShellExecuteExW` + `AllowSetForegroundWindow`. |
 | **Zero-Dependency Local Utilities** | Offline QR decoding (`BitBlt` + `rqrr`), direct `CF_BITMAP` screenshots, native Win32/GDI floating eyedropper preview pill, native `IFileOpenDialog` folder picker, Core Audio `IAudioEndpointVolume` live mute/volume, WinRT Bluetooth radio state/toggle, and `winhttp.dll` currency & favicon fetching — keeping the release binary under **~7 MB** (`opt-level = "s"`, thin LTO, stripped). |
 

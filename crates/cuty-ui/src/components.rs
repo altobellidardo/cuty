@@ -7,6 +7,29 @@ use gpui::*;
 use crate::icons::{IconName, render_vector_badge};
 use crate::theme::ThemePalette;
 
+pub fn ease_out_cubic(t: f32) -> f32 {
+    1.0 - (1.0 - t).powi(3)
+}
+
+/// Renders the mirrored back chevron (`‹`) matching Home's forward prompt (`›`).
+pub fn back_chevron(id: &'static str, p: ThemePalette) -> Stateful<Div> {
+    div()
+        .id(id)
+        .cursor_pointer()
+        .flex()
+        .flex_shrink_0()
+        .w(px(28.0))
+        .h(px(28.0))
+        .items_center()
+        .justify_center()
+        .rounded_md()
+        .hover(move |s| s.bg(rgba(0xffffff12)))
+        .text_lg()
+        .font_weight(FontWeight::BOLD)
+        .text_color(rgb(p.accent))
+        .child("‹")
+}
+
 fn google_g_icon() -> Arc<Image> {
     static ICON: OnceLock<Arc<Image>> = OnceLock::new();
     ICON.get_or_init(|| {

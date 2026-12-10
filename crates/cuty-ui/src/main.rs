@@ -112,6 +112,7 @@ struct CutyLauncher {
     clipboard_clear_confirm: bool,
     clipboard_selection_revision: usize,
     clipboard_wheel_accumulator: f32,
+    clipboard_detail_scroll: ScrollHandle,
     sysmon: SystemSnapshot,
     prev_cpu: Option<CpuSample>,
     picked_color: Option<RgbColor>,
@@ -128,6 +129,16 @@ struct CutyLauncher {
     action_menu_open: bool,
     action_menu_index: usize,
     action_menu_confirm_delete: bool,
+    action_menu_revision: usize,
+    settings_feedback_revision: usize,
+    suppress_row_hover: bool,
+    launcher_list_scroll: UniformListScrollHandle,
+    launcher_selection_revision: usize,
+    last_view_mode: ViewMode,
+    view_transition_revision: usize,
+    returned_from_subview: bool,
+    pending_subview: Option<ViewMode>,
+    merge_transition_revision: usize,
     cursor_visible: bool,
     settings_scroll: ScrollHandle,
     error_message: Option<String>,
@@ -140,6 +151,7 @@ struct CutyLauncher {
     _sysmon_task: Option<Task<()>>,
     _clock_tick_task: Option<Task<()>>,
     _timer_alarm_task: Option<Task<()>>,
+    _view_transition_task: Option<Task<()>>,
 }
 
 impl CutyLauncher {
@@ -279,6 +291,7 @@ impl CutyLauncher {
                                             launcher.selected_index = 0;
                                             launcher.scroll_offset = 0;
                                             launcher.clipboard_wheel_accumulator = 0.0;
+                                            launcher.clipboard_detail_scroll.scroll_to_item(0);
                                             launcher.clipboard_selection_revision = launcher
                                                 .clipboard_selection_revision
                                                 .wrapping_add(1);
@@ -320,6 +333,7 @@ impl CutyLauncher {
             clipboard_clear_confirm: false,
             clipboard_selection_revision: 0,
             clipboard_wheel_accumulator: 0.0,
+            clipboard_detail_scroll: ScrollHandle::new(),
             sysmon: SystemSnapshot::default(),
             prev_cpu: None,
             picked_color: None,
@@ -335,6 +349,16 @@ impl CutyLauncher {
             action_menu_open: false,
             action_menu_index: 0,
             action_menu_confirm_delete: false,
+            action_menu_revision: 0,
+            settings_feedback_revision: 0,
+            suppress_row_hover: false,
+            launcher_list_scroll: UniformListScrollHandle::new(),
+            launcher_selection_revision: 0,
+            last_view_mode: ViewMode::Launcher,
+            view_transition_revision: 0,
+            returned_from_subview: false,
+            pending_subview: None,
+            merge_transition_revision: 0,
             cursor_visible: true,
             settings_scroll: ScrollHandle::new(),
             error_message,
@@ -347,6 +371,7 @@ impl CutyLauncher {
             _sysmon_task: None,
             _clock_tick_task: None,
             _timer_alarm_task: None,
+            _view_transition_task: None,
         };
         if start_hidden {
             if let Some(hwnd) = launcher.hwnd {
@@ -494,14 +519,46 @@ impl CutyLauncher {
 
     fn toggle_launch_at_login(&mut self, cx: &mut Context<Self>) {
         self.config.launch_at_login = !self.config.launch_at_login;
+        self.settings_feedback_revision = self.settings_feedback_revision.wrapping_add(1);
         sync_launch_at_login(self.config.launch_at_login);
         save_config(&self.config);
         cx.notify();
     }
 
+    pub(crate) fn transition_to_subview(&mut self, target: ViewMode, cx: &mut Context<Self>) {
+        if self.view_mode == ViewMode::Launcher && self.is_visible {
+            self.pending_subview = Some(target);
+            self.merge_transition_revision = self.merge_transition_revision.wrapping_add(1);
+            self._view_transition_task = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor()
+                    .timer(Duration::from_millis(280))
+                    .await;
+                let _ = this.update(cx, |launcher, cx| {
+                    if launcher.pending_subview == Some(target) {
+                        launcher.pending_subview = None;
+                        launcher.view_mode = target;
+                        cx.notify();
+                    }
+                });
+            }));
+            cx.notify();
+        } else {
+            self.pending_subview = None;
+            self._view_transition_task = None;
+            self.view_mode = target;
+            cx.notify();
+        }
+    }
+
     fn hide(&mut self, cx: &mut Context<Self>) {
         self.is_visible = false;
         self.view_mode = ViewMode::Launcher;
+        self.last_view_mode = ViewMode::Launcher;
+        self.returned_from_subview = false;
+        self.pending_subview = None;
+        self._view_transition_task = None;
+        self.suppress_row_hover = false;
+        self.launcher_list_scroll.scroll_to_item(0, ScrollStrategy::Top);
         self.clipboard_clear_confirm = false;
         self.clipboard_wheel_accumulator = 0.0;
         self.action_menu_open = false;
@@ -651,6 +708,8 @@ impl CutyLauncher {
         );
         self.selected_index = 0;
         self.scroll_offset = 0;
+        self.launcher_list_scroll.scroll_to_item(0, ScrollStrategy::Top);
+        self.launcher_selection_revision = self.launcher_selection_revision.wrapping_add(1);
         self.action_menu_open = false;
         self.action_menu_index = 0;
         self.action_menu_confirm_delete = false;
@@ -1043,7 +1102,6 @@ impl CutyLauncher {
                 .detach();
             }
             ItemAction::OpenSystemMonitor => {
-                self.view_mode = ViewMode::SystemMonitor;
                 self.selected_index = 0;
                 self.scroll_offset = 0;
                 self.error_message = None;
@@ -1051,19 +1109,19 @@ impl CutyLauncher {
                 self.sysmon = snap;
                 self.prev_cpu = Some(sample);
                 self.start_sysmon_task(cx);
-                cx.notify();
+                self.transition_to_subview(ViewMode::SystemMonitor, cx);
             }
             ItemAction::OpenClipboard => {
-                self.view_mode = ViewMode::Clipboard;
                 self.input.clear();
                 self.selected_index = 0;
                 self.scroll_offset = 0;
                 self.clipboard_clear_confirm = false;
                 self.clipboard_wheel_accumulator = 0.0;
+                self.clipboard_detail_scroll.scroll_to_item(0);
                 self.clipboard_selection_revision =
                     self.clipboard_selection_revision.wrapping_add(1);
                 self.error_message = None;
-                cx.notify();
+                self.transition_to_subview(ViewMode::Clipboard, cx);
             }
             ItemAction::OpenNotes => {
                 self.open_notes_view(cx);
@@ -1097,11 +1155,10 @@ impl CutyLauncher {
                 cx.notify();
             }
             ItemAction::OpenSettings => {
-                self.view_mode = ViewMode::Settings;
                 self.selected_index = 0;
                 self.settings_scroll.scroll_to_item(0);
                 self.error_message = None;
-                cx.notify();
+                self.transition_to_subview(ViewMode::Settings, cx);
             }
             ItemAction::OpenConfig => {
                 if let Some(path) = config_path() {
@@ -1279,6 +1336,7 @@ impl CutyLauncher {
                     if !self.selected_context_actions().is_empty() {
                         self.action_menu_open = true;
                         self.action_menu_index = 0;
+                        self.action_menu_revision = self.action_menu_revision.wrapping_add(1);
                         cx.notify();
                     }
                     return;
@@ -1339,6 +1397,7 @@ impl CutyLauncher {
                 if !self.selected_context_actions().is_empty() {
                     self.action_menu_open = true;
                     self.action_menu_index = 0;
+                    self.action_menu_revision = self.action_menu_revision.wrapping_add(1);
                 }
             }
             "backspace" => {
@@ -1361,18 +1420,31 @@ impl CutyLauncher {
                 }
             }
             "up" => {
+                self.suppress_row_hover = true;
+                let prev = self.selected_index;
                 self.selected_index = self.selected_index.saturating_sub(1);
                 if self.selected_index < self.scroll_offset {
                     self.scroll_offset = self.selected_index;
+                    self.launcher_list_scroll
+                        .scroll_to_item(self.selected_index, ScrollStrategy::Top);
+                }
+                if self.selected_index != prev {
+                    self.launcher_selection_revision =
+                        self.launcher_selection_revision.wrapping_add(1);
                 }
             }
             "down" => {
+                self.suppress_row_hover = true;
                 let total = self.matches.len();
                 if total > 0 && self.selected_index + 1 < total {
                     self.selected_index += 1;
                     if self.selected_index >= self.scroll_offset + visible_rows {
                         self.scroll_offset = self.selected_index + 1 - visible_rows;
+                        self.launcher_list_scroll
+                            .scroll_to_item(self.selected_index, ScrollStrategy::Bottom);
                     }
+                    self.launcher_selection_revision =
+                        self.launcher_selection_revision.wrapping_add(1);
                 }
             }
             "enter" | "return" => {
@@ -1400,6 +1472,12 @@ impl CutyLauncher {
 
 impl Render for CutyLauncher {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.view_mode != self.last_view_mode {
+            self.returned_from_subview =
+                self.view_mode == ViewMode::Launcher && self.last_view_mode != ViewMode::Launcher;
+            self.last_view_mode = self.view_mode;
+            self.view_transition_revision = self.view_transition_revision.wrapping_add(1);
+        }
         let content = match self.view_mode {
             ViewMode::Launcher => self.render_launcher_view(cx),
             _ => {
@@ -1422,6 +1500,7 @@ impl Render for CutyLauncher {
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
                     .child(subview)
+                    .into_any_element()
             }
         };
 

@@ -1,11 +1,14 @@
+use std::time::Duration;
+
 use cuty_core::{Note, SizePreset, TextArea, input::TextInput};
 use cuty_platform::{
     copy_to_clipboard, delete_note_file, load_notes, new_note_id, now_epoch_secs,
     read_from_clipboard, save_note,
 };
+use gpui::prelude::FluentBuilder;
 use gpui::*;
 
-use crate::components::{caret, keycap, render_windowed_text_input};
+use crate::components::{back_chevron, caret, ease_out_cubic, keycap, render_windowed_text_input};
 use crate::theme::*;
 use crate::views::quicklinks::apply_text_input_key;
 use crate::{CutyLauncher, ViewMode};
@@ -50,9 +53,15 @@ pub(crate) struct NotesState {
     pub focus: NotesFocus,
     pub confirm_delete_id: Option<String>,
     pub status_message: Option<String>,
+    pub status_revision: usize,
 }
 
 impl NotesState {
+    fn set_status(&mut self, msg: impl Into<String>) {
+        self.status_revision = self.status_revision.wrapping_add(1);
+        self.status_message = Some(msg.into());
+    }
+
     fn sort_notes(&mut self) {
         self.notes.sort_unstable_by(|a, b| {
             b.pinned
@@ -200,7 +209,6 @@ impl CutyLauncher {
         let visible_lines = self.notes_visible_body_lines();
         let max_cols = self.notes_body_max_cols();
         self.notes_state.sync_body_scroll(visible_lines, max_cols);
-        self.view_mode = ViewMode::Notes;
         self.action_menu_open = false;
         self.action_menu_index = 0;
         self.action_menu_confirm_delete = false;
@@ -208,7 +216,7 @@ impl CutyLauncher {
         self.error_message = None;
         self.cursor_visible = true;
         self.start_blink_task(cx);
-        cx.notify();
+        self.transition_to_subview(ViewMode::Notes, cx);
     }
 
     pub(crate) fn create_quick_note_and_hide(&mut self, text: String, cx: &mut Context<Self>) {
@@ -258,7 +266,7 @@ impl CutyLauncher {
         self.notes_state.confirm_delete_id = None;
         self.notes_state.load_selected_into_editors();
         self.notes_state.focus = NotesFocus::Body;
-        self.notes_state.status_message = Some("New draft".to_owned());
+        self.notes_state.set_status("New draft");
         let rows = self.notes_visible_list_rows();
         self.notes_state.ensure_selection(rows);
         self.cursor_visible = true;
@@ -282,7 +290,7 @@ impl CutyLauncher {
         self.notes_state.sort_notes();
         let rows = self.notes_visible_list_rows();
         self.notes_state.ensure_selection(rows);
-        self.notes_state.status_message = Some("Saved".to_owned());
+        self.notes_state.set_status("Saved");
     }
 
     fn toggle_pin_selected_note(&mut self, cx: &mut Context<Self>) {
@@ -298,10 +306,10 @@ impl CutyLauncher {
         self.notes_state.sort_notes();
         let rows = self.notes_visible_list_rows();
         self.notes_state.ensure_selection(rows);
-        self.notes_state.status_message = Some(if pinned_now {
-            "Pinned note".to_owned()
+        self.notes_state.set_status(if pinned_now {
+            "Pinned note"
         } else {
-            "Unpinned note".to_owned()
+            "Unpinned note"
         });
         cx.notify();
     }
@@ -315,10 +323,10 @@ impl CutyLauncher {
         };
         let text = note.clipboard_text();
         if text.is_empty() {
-            self.notes_state.status_message = Some("Note is empty".to_owned());
+            self.notes_state.set_status("Note is empty");
         } else {
             match copy_to_clipboard(&text) {
-                Ok(()) => self.notes_state.status_message = Some("Copied note".to_owned()),
+                Ok(()) => self.notes_state.set_status("Copied note"),
                 Err(err) => self.error_message = Some(err),
             }
         }
@@ -336,7 +344,7 @@ impl CutyLauncher {
             self.notes_state.selected_id = None;
             let rows = self.notes_visible_list_rows();
             self.notes_state.ensure_selection(rows);
-            self.notes_state.status_message = Some("Deleted note".to_owned());
+            self.notes_state.set_status("Deleted note");
         } else {
             self.notes_state.confirm_delete_id = Some(id);
         }
@@ -1002,32 +1010,18 @@ impl CutyLauncher {
                     .h(px(HEADER_HEIGHT))
                     .items_center()
                     .justify_between()
-                    .gap_2()
-                    .px_3()
-                    .rounded(px(10.0))
-                    .bg(rgb(p.elevated))
-                    .border_1()
-                    .border_color(rgb(p.subtle_border))
-                    .child(
-                        div()
-                            .id("notes-back-btn")
-                            .cursor_pointer()
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.view_mode = ViewMode::Launcher;
-                                this.input.clear();
-                                this.recompute_matches();
-                                cx.notify();
-                            }))
-                            .flex_shrink_0()
-                            .px_2()
-                            .py_0p5()
-                            .rounded_md()
-                            .bg(rgb(p.hover))
-                            .hover(move |s| s.bg(rgb(p.active_row_bg)))
-                            .text_xs()
-                            .text_color(rgb(p.accent))
-                            .child("← Back"),
-                    )
+                    .gap_3()
+                    .px_4()
+                    .border_b_1()
+                    .border_color(rgba(0xffffff14))
+                    .child(back_chevron("notes-back-btn", p).on_click(cx.listener(
+                        |this, _, _, cx| {
+                            this.view_mode = ViewMode::Launcher;
+                            this.input.clear();
+                            this.recompute_matches();
+                            cx.notify();
+                        },
+                    )))
                     .child(filter_display)
                     .child(
                         div()
@@ -1070,7 +1064,23 @@ impl CutyLauncher {
                     .border_color(rgb(p.elevated))
                     .text_xs()
                     .text_color(rgb(footer_status.1))
-                    .child(footer_status.0)
+                    .child(
+                        div()
+                            .child(footer_status.0)
+                            .map(|el| {
+                                if self.notes_state.status_message.is_some() {
+                                    el.with_animation(
+                                        ("notes-status", self.notes_state.status_revision),
+                                        Animation::new(Duration::from_millis(150))
+                                            .with_easing(ease_out_cubic),
+                                        |el, delta| el.opacity(delta),
+                                    )
+                                    .into_any_element()
+                                } else {
+                                    el.into_any_element()
+                                }
+                            }),
+                    )
                     .child(footer_hints),
             )
     }

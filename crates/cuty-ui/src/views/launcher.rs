@@ -1,11 +1,36 @@
+use std::ops::Range;
+use std::time::Duration;
+
 use cuty_core::{ItemAction, ResolvedEntry, link_subtitle};
 use cuty_platform::BluetoothState;
+use gpui::prelude::FluentBuilder;
 use gpui::*;
+use gpui_scroll::{ScrollableExt, ScrollbarLayout};
 
-use crate::components::{caret, enter_action_label, keycap, render_highlighted_title, render_row_icon};
+use crate::components::{
+    caret, ease_out_cubic, enter_action_label, keycap, render_highlighted_title, render_row_icon,
+};
 use crate::icons::{IconName, render_vector_badge};
 use crate::theme::*;
 use crate::{ContextAction, CutyLauncher};
+
+const BUBBLE_TRANSITION_MS: u64 = 280;
+
+fn merge_join_progress(delta: f32, is_merging: bool) -> f32 {
+    if is_merging {
+        ease_out_cubic((delta / 0.55).clamp(0.0, 1.0))
+    } else {
+        1.0 - ease_out_cubic(((delta - 0.45) / 0.55).clamp(0.0, 1.0))
+    }
+}
+
+fn merge_inflate_progress(delta: f32, is_merging: bool) -> f32 {
+    if is_merging {
+        ease_out_cubic(((delta - 0.45) / 0.55).clamp(0.0, 1.0))
+    } else {
+        1.0 - ease_out_cubic((delta / 0.55).clamp(0.0, 1.0))
+    }
+}
 
 impl CutyLauncher {
     pub(crate) fn render_result_row(
@@ -203,12 +228,8 @@ impl CutyLauncher {
             } else {
                 rgba(0x00000000)
             })
-            .hover(move |style| {
-                if is_selected {
-                    style
-                } else {
-                    style.bg(rgba(0xffffff12))
-                }
+            .when(!self.suppress_row_hover && !is_selected, |el| {
+                el.hover(|style| style.bg(rgba(0xffffff12)))
             })
             .child(
                 div()
@@ -228,6 +249,19 @@ impl CutyLauncher {
                                 rgb(p.accent)
                             } else {
                                 rgba(0x00000000)
+                            })
+                            .map(|el| {
+                                if is_selected && self.is_visible {
+                                    el.with_animation(
+                                        ("launcher-accent", self.launcher_selection_revision),
+                                        Animation::new(Duration::from_millis(95))
+                                            .with_easing(ease_out_cubic),
+                                        |el, delta| el.h(px(6.0 + delta * 10.0)),
+                                    )
+                                    .into_any_element()
+                                } else {
+                                    el.into_any_element()
+                                }
                             }),
                     )
                     .child(icon_el)
@@ -491,7 +525,7 @@ impl CutyLauncher {
     }
 
 
-    pub(crate) fn render_launcher_view(&mut self, cx: &mut Context<Self>) -> Div {
+    pub(crate) fn render_launcher_view(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let p = self.palette();
             self.maybe_refresh_bluetooth(cx);
             self.maybe_refresh_audio(cx);
@@ -504,10 +538,6 @@ impl CutyLauncher {
             } else {
                 self.selected_index.min(total_matches - 1)
             };
-
-            let max_offset = total_matches.saturating_sub(visible_rows);
-            let scroll_offset = self.scroll_offset.min(max_offset);
-            let visible_end = (scroll_offset + visible_rows).min(total_matches);
 
             let placeholder_text = match &self.pending_query_link {
                 Some(ql) => format!("Search {}... (Enter empty to open home)", ql.name),
@@ -706,6 +736,7 @@ impl CutyLauncher {
                                     ),
                             ),
                     )
+                    .into_any_element()
             } else if total_matches == 0 {
                 div()
                     .flex()
@@ -716,6 +747,7 @@ impl CutyLauncher {
                     .text_sm()
                     .text_color(rgb(0x71717a))
                     .child("No matching results")
+                    .into_any_element()
             } else if let Some(cards) = currency_cards {
                 let extra_count = visible_rows.saturating_sub(4).max(2);
                 let extra_rows: Vec<_> = self
@@ -741,6 +773,7 @@ impl CutyLauncher {
                         cx,
                     ))
                     .child(div().flex().flex_col().gap(px(ROW_GAP)).children(extra_rows))
+                    .into_any_element()
             } else if let Some((expr, result)) = calc_hero {
                 let extra_count = visible_rows.saturating_sub(3).max(3);
                 let extra_rows: Vec<_> = self
@@ -761,24 +794,54 @@ impl CutyLauncher {
                     .gap(px(8.0))
                     .child(self.render_calculator_card(&expr, &result, selected_index == 0, cx))
                     .child(div().flex().flex_col().gap(px(ROW_GAP)).children(extra_rows))
+                    .into_any_element()
             } else {
-                let rows: Vec<_> = self.matches[scroll_offset..visible_end]
-                    .iter()
-                    .enumerate()
-                    .map(|(offset, entry)| {
-                        let idx = scroll_offset + offset;
-                        self.render_result_row(idx, entry, idx == selected_index, cx)
-                    })
-                    .collect();
+                let list = uniform_list(
+                    "launcher-results",
+                    total_matches,
+                    cx.processor(move |this, range: Range<usize>, _window, cx| {
+                        range
+                            .filter_map(|idx| {
+                                this.matches.get(idx).map(|entry| {
+                                    div()
+                                        .w_full()
+                                        .pb(px(ROW_GAP))
+                                        .child(this.render_result_row(
+                                            idx,
+                                            entry,
+                                            idx == selected_index,
+                                            cx,
+                                        ))
+                                        .into_any_element()
+                                })
+                            })
+                            .collect()
+                    }),
+                )
+                .size_full()
+                .track_scroll(self.launcher_list_scroll.clone())
+                .vertical_scrollbar("launcher-results-sb", &self.launcher_list_scroll)
+                .size_full()
+                .scrollbar_w(5.0, 8.0)
+                .scrollbar_rounded(999.0)
+                .scrollbar_auto_hide(true)
+                .scrollbar_layout(ScrollbarLayout::Reserved);
 
                 div()
+                    .id("launcher-results-wrap")
                     .flex()
                     .flex_col()
                     .h(px(list_h))
                     .flex_shrink_0()
                     .overflow_hidden()
-                    .gap(px(ROW_GAP))
-                    .children(rows)
+                    .on_mouse_move(cx.listener(|this, _, _, cx| {
+                        if this.suppress_row_hover {
+                            this.suppress_row_hover = false;
+                            cx.notify();
+                        }
+                    }))
+                    .child(list)
+                    .into_any_element()
             };
 
             let status_label = if let Some(ql) = &self.pending_query_link {
@@ -988,7 +1051,17 @@ impl CutyLauncher {
                                                 .child("Actions"),
                                         ),
                                 )
-                                .children(action_rows),
+                                .children(action_rows)
+                                .with_animation(
+                                    ("context-menu-enter", self.action_menu_revision),
+                                    Animation::new(Duration::from_millis(140))
+                                        .with_easing(ease_out_cubic),
+                                    |el, delta| {
+                                        el.opacity(delta).bottom(px(
+                                            FOOTER_HEIGHT + 16.0 - (1.0 - delta) * 4.0,
+                                        ))
+                                    },
+                                ),
                         ),
                 )
             } else {
@@ -1013,27 +1086,38 @@ impl CutyLauncher {
                     .child(ql.name.clone())
             });
 
-            div()
+            let is_merging = self.pending_subview.is_some();
+            let is_splitting = !is_merging && self.returned_from_subview;
+            let anim_id = if is_merging {
+                ("launcher-merge", self.merge_transition_revision)
+            } else {
+                ("launcher-split", self.view_transition_revision)
+            };
+
+            let top_capsule = div()
                 .flex()
-                .flex_col()
-                .size_full()
-                .gap(px(DETACHED_GAP))
+                .flex_shrink_0()
+                .h(px(HEADER_HEIGHT))
+                .items_center()
+                .gap_3()
+                .px_4()
+                .rounded_tl(px(24.0))
+                .rounded_tr(px(24.0))
+                .rounded_bl(px(24.0))
+                .rounded_br(px(24.0))
+                .bg(glass(p.surface, self.config.capsule_alpha()))
+                .border_1()
+                .border_color(rgba(0xffffff38))
+                .shadow(floating_shadows())
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
                 .child(
-                    // Floating capsule search bar (#5 + #1 glass)
                     div()
                         .flex()
-                        .flex_shrink_0()
-                        .h(px(HEADER_HEIGHT))
+                        .flex_1()
+                        .min_w_0()
                         .items_center()
                         .gap_3()
-                        .px_4()
-                        .rounded_full()
-                        .bg(glass(p.surface, self.config.capsule_alpha()))
-                        .border_1()
-                        .border_color(rgba(0xffffff38))
-                        .shadow(floating_shadows())
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
                         .text_lg()
                         .children(query_pill)
                         .child(
@@ -1043,24 +1127,74 @@ impl CutyLauncher {
                                 .text_color(rgb(p.accent))
                                 .child("›"),
                         )
-                        .child(query_display),
+                        .child(query_display)
+                        .map(|el| {
+                            if is_merging || is_splitting {
+                                el.with_animation(
+                                    ("capsule-inner", anim_id.1 * 2 + usize::from(is_merging)),
+                                    Animation::new(Duration::from_millis(BUBBLE_TRANSITION_MS)),
+                                    move |el, delta| {
+                                        let alpha = if is_merging {
+                                            (1.0 - delta * 2.5).max(0.0)
+                                        } else {
+                                            ((delta - 0.55) / 0.45).clamp(0.0, 1.0)
+                                        };
+                                        el.opacity(alpha)
+                                    },
+                                )
+                                .into_any_element()
+                            } else {
+                                el.into_any_element()
+                            }
+                        }),
                 )
+                .map(|el| {
+                    if is_merging || is_splitting {
+                        el.with_animation(
+                            ("capsule-edge", anim_id.1 * 2 + usize::from(is_merging)),
+                            Animation::new(Duration::from_millis(BUBBLE_TRANSITION_MS)),
+                            move |el, delta| {
+                                let j = merge_join_progress(delta, is_merging);
+                                let m = merge_inflate_progress(delta, is_merging);
+                                let r = px((1.0 - m) * 24.0);
+                                let top_r = px(24.0 - m * (24.0 - INNER_RADIUS));
+                                el.h(px(HEADER_HEIGHT + j * DETACHED_GAP))
+                                    .rounded_tl(top_r)
+                                    .rounded_tr(top_r)
+                                    .rounded_bl(r)
+                                    .rounded_br(r)
+                                    .border_b(px(1.0 - m))
+                            },
+                        )
+                        .into_any_element()
+                    } else {
+                        el.into_any_element()
+                    }
+                });
+
+            let bottom_sheet = div()
+                .relative()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_h_0()
+                .bg(glass(p.surface, self.config.sheet_alpha()))
+                .border_1()
+                .border_color(rgba(0xffffff30))
+                .rounded_tl(px(INNER_RADIUS))
+                .rounded_tr(px(INNER_RADIUS))
+                .rounded_bl(px(INNER_RADIUS))
+                .rounded_br(px(INNER_RADIUS))
+                .shadow(floating_shadows())
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+                .p(px(OUTER_PADDING))
                 .child(
-                    // Detached floating results sheet (#5 + #1 glass)
                     div()
-                        .relative()
                         .flex()
                         .flex_col()
                         .flex_1()
                         .min_h_0()
-                        .bg(glass(p.surface, self.config.sheet_alpha()))
-                        .border_1()
-                        .border_color(rgba(0xffffff30))
-                        .rounded(px(INNER_RADIUS))
-                        .shadow(floating_shadows())
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
-                        .p(px(OUTER_PADDING))
                         .gap(px(SECTION_GAP))
                         .child(results_list)
                         .child(
@@ -1074,8 +1208,68 @@ impl CutyLauncher {
                                 .border_color(rgba(0xffffff14))
                                 .child(div().w_full().child(footer)),
                         )
-                        .children(action_menu_overlay),
+                        .map(|el| {
+                            if is_merging || is_splitting {
+                                el.with_animation(
+                                    ("sheet-inner", anim_id.1 * 2 + usize::from(is_merging)),
+                                    Animation::new(Duration::from_millis(BUBBLE_TRANSITION_MS)),
+                                    move |el, delta| {
+                                        let alpha = if is_merging {
+                                            (1.0 - delta * 2.5).max(0.0)
+                                        } else {
+                                            ((delta - 0.55) / 0.45).clamp(0.0, 1.0)
+                                        };
+                                        el.opacity(alpha)
+                                    },
+                                )
+                                .into_any_element()
+                            } else {
+                                el.into_any_element()
+                            }
+                        }),
                 )
+                .children(action_menu_overlay)
+                .map(|el| {
+                    if is_merging || is_splitting {
+                        el.with_animation(
+                            ("sheet-edge", anim_id.1 * 2 + usize::from(is_merging)),
+                            Animation::new(Duration::from_millis(BUBBLE_TRANSITION_MS)),
+                            move |el, delta| {
+                                let m = merge_inflate_progress(delta, is_merging);
+                                let r = px((1.0 - m) * INNER_RADIUS);
+                                el.rounded_tl(r)
+                                    .rounded_tr(r)
+                                    .border_t(px(1.0 - m))
+                            },
+                        )
+                        .into_any_element()
+                    } else {
+                        el.into_any_element()
+                    }
+                });
+
+            div()
+                .flex()
+                .flex_col()
+                .size_full()
+                .gap(px(DETACHED_GAP))
+                .child(top_capsule)
+                .child(bottom_sheet)
+                .map(|el| {
+                    if is_merging || is_splitting {
+                        el.with_animation(
+                            anim_id,
+                            Animation::new(Duration::from_millis(BUBBLE_TRANSITION_MS)),
+                            move |el, delta| {
+                                let j = merge_join_progress(delta, is_merging);
+                                el.gap(px((1.0 - j) * DETACHED_GAP))
+                            },
+                        )
+                        .into_any_element()
+                    } else {
+                        el.into_any_element()
+                    }
+                })
     }
 
     fn render_context_action_row(

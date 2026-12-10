@@ -1014,6 +1014,7 @@ dependencies = [
  "cuty-platform",
  "embed-resource",
  "gpui",
+ "gpui-scroll",
 ]
 
 [[package]]
@@ -1777,6 +1778,14 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.119",
+]
+
+[[package]]
+name = "gpui-scroll"
+version = "1.0.0"
+source = "git+https://github.com/altobellidardo/gpui-scroll?branch=main#73a61e9e795bbb4766028bda5ccd1b4c0d7d4f9e"
+dependencies = [
+ "gpui",
 ]
 
 [[package]]

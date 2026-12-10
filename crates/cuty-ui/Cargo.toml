@@ -12,6 +12,7 @@ path = "src/main.rs"
 cuty-core = { path = "../cuty-core" }
 cuty-platform = { path = "../cuty-platform" }
 gpui = { version = "0.2.2", default-features = false, features = ["windows-manifest"] }
+gpui-scroll = "1.0"
 
 [target.'cfg(windows)'.build-dependencies]
 embed-resource = "3"

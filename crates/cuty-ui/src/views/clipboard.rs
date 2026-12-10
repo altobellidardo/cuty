@@ -5,8 +5,9 @@ use cuty_core::clipboard::ClipboardHistory;
 use cuty_platform::{copy_to_clipboard, save_clipboard_history};
 use gpui::prelude::FluentBuilder;
 use gpui::*;
+use gpui_scroll::{ScrollableExt, ScrollbarLayout};
 
-use crate::components::{caret, keycap};
+use crate::components::{back_chevron, caret, ease_out_cubic, keycap};
 use crate::theme::*;
 use crate::{CutyLauncher, ViewMode};
 
@@ -19,6 +20,7 @@ impl CutyLauncher {
         self.clipboard_selection_revision = self.clipboard_selection_revision.wrapping_add(1);
         self.clipboard_wheel_accumulator = 0.0;
         self.clipboard_clear_confirm = false;
+        self.clipboard_detail_scroll.scroll_to_item(0);
     }
 
     pub(crate) fn handle_clipboard_key_down(
@@ -371,7 +373,7 @@ impl CutyLauncher {
                         row.with_animation(
                             ("clipboard-selection", self.clipboard_selection_revision),
                             Animation::new(Duration::from_millis(110))
-                                .with_easing(|delta| 1.0 - (1.0 - delta).powi(3)),
+                                .with_easing(ease_out_cubic),
                             |element, progress| element.opacity(0.94 + progress * 0.06),
                         )
                         .into_any_element()
@@ -400,7 +402,12 @@ impl CutyLauncher {
         } else {
             "No matching item to preview"
         };
-        let detail = render_clipboard_detail(selected_text, empty_detail_message, p);
+        let detail = render_clipboard_detail(
+            selected_text,
+            empty_detail_message,
+            &self.clipboard_detail_scroll,
+            p,
+        );
 
         div()
             .flex()
@@ -418,34 +425,21 @@ impl CutyLauncher {
                     .flex_shrink_0()
                     .h(px(HEADER_HEIGHT))
                     .items_center()
-                    .gap_2()
-                    .px_3()
-                    .rounded(px(10.0))
-                    .bg(rgb(p.elevated))
-                    .border_1()
-                    .border_color(rgb(p.subtle_border))
+                    .gap_3()
+                    .px_4()
+                    .border_b_1()
+                    .border_color(rgba(0xffffff14))
                     .text_lg()
-                    .child(
-                        div()
-                            .id("clip-back-btn")
-                            .cursor_pointer()
-                            .flex_shrink_0()
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.view_mode = ViewMode::Launcher;
-                                this.input.clear();
-                                this.clipboard_clear_confirm = false;
-                                this.clipboard_wheel_accumulator = 0.0;
-                                this.recompute_matches();
-                                cx.notify();
-                            }))
-                            .px_2()
-                            .py_0p5()
-                            .rounded_md()
-                            .bg(rgb(p.hover))
-                            .text_xs()
-                            .text_color(rgb(p.accent))
-                            .child("←"),
-                    )
+                    .child(back_chevron("clip-back-btn", p).on_click(cx.listener(
+                        |this, _, _, cx| {
+                            this.view_mode = ViewMode::Launcher;
+                            this.input.clear();
+                            this.clipboard_clear_confirm = false;
+                            this.clipboard_wheel_accumulator = 0.0;
+                            this.recompute_matches();
+                            cx.notify();
+                        },
+                    )))
                     .child(query_display)
                     .child(
                         div()
@@ -462,6 +456,8 @@ impl CutyLauncher {
                                     this.mark_clipboard_selection_changed();
                                 } else {
                                     this.clipboard_clear_confirm = true;
+                                    this.clipboard_selection_revision =
+                                        this.clipboard_selection_revision.wrapping_add(1);
                                 }
                                 cx.notify();
                             }))
@@ -483,6 +479,22 @@ impl CutyLauncher {
                                 "Confirm clear?"
                             } else {
                                 "Clear all"
+                            })
+                            .map(|el| {
+                                if self.clipboard_clear_confirm {
+                                    el.with_animation(
+                                        (
+                                            "clipboard-clear-confirm",
+                                            self.clipboard_selection_revision,
+                                        ),
+                                        Animation::new(Duration::from_millis(120))
+                                            .with_easing(ease_out_cubic),
+                                        |el, delta| el.opacity(0.75 + delta * 0.25),
+                                    )
+                                    .into_any_element()
+                                } else {
+                                    el.into_any_element()
+                                }
                             }),
                     ),
             )
@@ -594,6 +606,7 @@ fn case_insensitive_match_range(text: &str, query: &str) -> Option<Range<usize>>
 fn render_clipboard_detail(
     text: Option<&str>,
     empty_message: &'static str,
+    detail_scroll: &ScrollHandle,
     p: ThemePalette,
 ) -> Div {
     let Some(text) = text else {
@@ -638,12 +651,21 @@ fn render_clipboard_detail(
         )
         .child(
             div()
+                .id("clipboard-detail-scroll")
+                .track_scroll(detail_scroll)
                 .flex_1()
                 .min_h_0()
-                .overflow_hidden()
+                .overflow_y_scroll()
                 .text_sm()
                 .text_color(rgb(0xf4f4f5))
-                .child(text.to_owned()),
+                .child(text.to_owned())
+                .with_scrollbar("clipboard-detail-sb", detail_scroll)
+                .flex_1()
+                .min_h_0()
+                .scrollbar_w(4.0, 7.0)
+                .scrollbar_rounded(999.0)
+                .scrollbar_auto_hide(true)
+                .scrollbar_layout(ScrollbarLayout::Reserved),
         )
 }
 

@@ -4,7 +4,7 @@ use cuty_core::timer::{format_countdown, format_stopwatch};
 use cuty_platform::{play_timer_alert, show_window, stop_timer_alert, sync_backdrop};
 use gpui::*;
 
-use crate::components::keycap;
+use crate::components::{back_chevron, keycap};
 use crate::theme::*;
 use crate::{CutyLauncher, ViewMode};
 
@@ -131,11 +131,10 @@ fn render_tabular_time(formatted: &str, font_px: f32, digit_color: u32, colon_co
 
 impl CutyLauncher {
     pub(crate) fn open_clock_view(&mut self, tab: ClockTab, cx: &mut Context<Self>) {
-        self.view_mode = ViewMode::Timer;
         self.clock.tab = tab;
         self.error_message = None;
         self.ensure_clock_tick_task(cx);
-        cx.notify();
+        self.transition_to_subview(ViewMode::Timer, cx);
     }
 
     pub(crate) fn start_countdown_timer(
@@ -152,11 +151,10 @@ impl CutyLauncher {
         self.clock.timer_deadline = Some(Instant::now() + Duration::from_millis(duration_ms));
         self.clock.timer_label = label;
         self.clock.timer_finished = false;
-        self.view_mode = ViewMode::Timer;
         self.error_message = None;
         self.schedule_timer_alarm(Duration::from_millis(duration_ms), cx);
         self.ensure_clock_tick_task(cx);
-        cx.notify();
+        self.transition_to_subview(ViewMode::Timer, cx);
     }
 
     pub(crate) fn add_timer_minute(&mut self, cx: &mut Context<Self>) {
@@ -422,17 +420,25 @@ impl CutyLauncher {
         let header = div()
             .flex()
             .flex_shrink_0()
-            .h(px(46.0))
+            .h(px(HEADER_HEIGHT))
             .items_center()
             .justify_between()
-            .px_1()
+            .px_4()
             .border_b_1()
             .border_color(rgba(0xffffff14))
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .gap_2()
+                    .gap_3()
+                    .child(back_chevron("timer-back-btn", p).on_click(cx.listener(
+                        |this, _, _, cx| {
+                            stop_timer_alert();
+                            this.view_mode = ViewMode::Launcher;
+                            this.error_message = None;
+                            cx.notify();
+                        },
+                    )))
                     .child(
                         div()
                             .text_sm()

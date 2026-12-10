@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use cuty_core::{
     Quicklink, QuicklinkKind, default_name_for_target, format_aliases, input::TextInput,
     next_quicklink_id, normalize_target, parse_aliases,
@@ -6,9 +8,10 @@ use cuty_platform::{
     copy_to_clipboard, launch_target, pick_folder_blocking, read_from_clipboard, save_config,
     show_window, sync_backdrop,
 };
+use gpui::prelude::FluentBuilder;
 use gpui::*;
 
-use crate::components::{keycap, render_windowed_text_input};
+use crate::components::{back_chevron, ease_out_cubic, keycap, render_windowed_text_input};
 use crate::icons::{IconName, render_inline_icon, render_vector_badge};
 use crate::theme::*;
 use crate::{CutyLauncher, PendingQueryLink, ViewMode};
@@ -118,19 +121,26 @@ pub(crate) struct QuicklinkManagerState {
     pub scroll_offset: usize,
     pub confirm_delete_id: Option<String>,
     pub status_message: Option<String>,
+    pub status_revision: usize,
+}
+
+impl QuicklinkManagerState {
+    fn set_status(&mut self, msg: impl Into<String>) {
+        self.status_revision = self.status_revision.wrapping_add(1);
+        self.status_message = Some(msg.into());
+    }
 }
 
 impl CutyLauncher {
     pub(crate) fn open_create_quicklink(&mut self, return_to: FormReturnTarget, cx: &mut Context<Self>) {
         self.quicklink_form = QuicklinkFormState::new_create(return_to);
-        self.view_mode = ViewMode::QuicklinkForm;
         self.action_menu_open = false;
         self.action_menu_index = 0;
         self.action_menu_confirm_delete = false;
         self.error_message = None;
         self.cursor_visible = true;
         self.start_blink_task(cx);
-        cx.notify();
+        self.transition_to_subview(ViewMode::QuicklinkForm, cx);
     }
 
     pub(crate) fn open_edit_quicklink(
@@ -155,14 +165,13 @@ impl CutyLauncher {
 
     pub(crate) fn open_quicklink_manager(&mut self, cx: &mut Context<Self>) {
         self.quicklink_manager = QuicklinkManagerState::default();
-        self.view_mode = ViewMode::QuicklinkManager;
         self.action_menu_open = false;
         self.action_menu_index = 0;
         self.action_menu_confirm_delete = false;
         self.error_message = None;
         self.cursor_visible = true;
         self.start_blink_task(cx);
-        cx.notify();
+        self.transition_to_subview(ViewMode::QuicklinkManager, cx);
     }
 
     pub(crate) fn delete_quicklink_by_id(&mut self, id: &str, cx: &mut Context<Self>) {
@@ -243,7 +252,7 @@ impl CutyLauncher {
         save_config(&self.config);
         self.sync_quicklinks_into_items(cx);
         self.recompute_matches();
-        self.quicklink_manager.status_message = Some(format!("Saved \"{saved_name}\""));
+        self.quicklink_manager.set_status(format!("Saved \"{saved_name}\""));
         self.exit_quicklink_form(cx);
     }
 
@@ -658,32 +667,19 @@ impl CutyLauncher {
                     .h(px(HEADER_HEIGHT))
                     .items_center()
                     .justify_between()
-                    .px_3()
-                    .rounded(px(10.0))
-                    .bg(rgb(p.elevated))
-                    .border_1()
-                    .border_color(rgb(p.subtle_border))
+                    .px_4()
+                    .border_b_1()
+                    .border_color(rgba(0xffffff14))
                     .child(
                         div()
                             .flex()
                             .items_center()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .id("ql-form-back-btn")
-                                    .cursor_pointer()
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.exit_quicklink_form(cx);
-                                    }))
-                                    .px_2()
-                                    .py_0p5()
-                                    .rounded_md()
-                                    .bg(rgb(p.hover))
-                                    .hover(move |s| s.bg(rgb(p.active_row_bg)))
-                                    .text_xs()
-                                    .text_color(rgb(p.accent))
-                                    .child("← Back"),
-                            )
+                            .gap_3()
+                            .child(back_chevron("ql-form-back-btn", p).on_click(cx.listener(
+                                |this, _, _, cx| {
+                                    this.exit_quicklink_form(cx);
+                                },
+                            )))
                             .child(
                                 div()
                                     .text_sm()
@@ -1029,8 +1025,8 @@ impl CutyLauncher {
                         let deleted_name = ql.name.clone();
                         self.quicklink_manager.confirm_delete_id = None;
                         self.delete_quicklink_by_id(&ql.id, cx);
-                        self.quicklink_manager.status_message =
-                            Some(format!("Deleted \"{deleted_name}\""));
+                        self.quicklink_manager
+                            .set_status(format!("Deleted \"{deleted_name}\""));
                         self.clamp_manager_selection();
                         cx.notify();
                     } else {
@@ -1064,7 +1060,7 @@ impl CutyLauncher {
         if self.quicklink_manager.confirm_delete_id.as_deref() == Some(id.as_str()) {
             self.quicklink_manager.confirm_delete_id = None;
             self.delete_quicklink_by_id(&id, cx);
-            self.quicklink_manager.status_message = Some(format!("Deleted \"{name}\""));
+            self.quicklink_manager.set_status(format!("Deleted \"{name}\""));
             self.clamp_manager_selection();
         } else {
             self.quicklink_manager.confirm_delete_id = Some(id);
@@ -1238,8 +1234,8 @@ impl CutyLauncher {
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             this.quicklink_manager.confirm_delete_id = None;
                                             this.delete_quicklink_by_id(&ql_id_del, cx);
-                                            this.quicklink_manager.status_message =
-                                                Some(format!("Deleted \"{ql_name_del}\""));
+                                            this.quicklink_manager
+                                                .set_status(format!("Deleted \"{ql_name_del}\""));
                                             this.clamp_manager_selection();
                                             cx.notify();
                                         }))
@@ -1357,32 +1353,18 @@ impl CutyLauncher {
                     .h(px(HEADER_HEIGHT))
                     .items_center()
                     .justify_between()
-                    .gap_2()
-                    .px_3()
-                    .rounded(px(10.0))
-                    .bg(rgb(p.elevated))
-                    .border_1()
-                    .border_color(rgb(p.subtle_border))
-                    .child(
-                        div()
-                            .id("ql-mgr-back-btn")
-                            .cursor_pointer()
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.view_mode = ViewMode::Launcher;
-                                this.input.clear();
-                                this.recompute_matches();
-                                cx.notify();
-                            }))
-                            .flex_shrink_0()
-                            .px_2()
-                            .py_0p5()
-                            .rounded_md()
-                            .bg(rgb(p.hover))
-                            .hover(move |s| s.bg(rgb(p.active_row_bg)))
-                            .text_xs()
-                            .text_color(rgb(p.accent))
-                            .child("← Back"),
-                    )
+                    .gap_3()
+                    .px_4()
+                    .border_b_1()
+                    .border_color(rgba(0xffffff14))
+                    .child(back_chevron("ql-mgr-back-btn", p).on_click(cx.listener(
+                        |this, _, _, cx| {
+                            this.view_mode = ViewMode::Launcher;
+                            this.input.clear();
+                            this.recompute_matches();
+                            cx.notify();
+                        },
+                    )))
                     .child(filter_display)
                     .child(
                         div()
@@ -1419,7 +1401,26 @@ impl CutyLauncher {
                     .border_color(rgb(p.elevated))
                     .text_xs()
                     .text_color(rgb(footer_status.1))
-                    .child(footer_status.0)
+                    .child(
+                        div()
+                            .child(footer_status.0)
+                            .map(|el| {
+                                if self.quicklink_manager.status_message.is_some() {
+                                    el.with_animation(
+                                        (
+                                            "quicklinks-status",
+                                            self.quicklink_manager.status_revision,
+                                        ),
+                                        Animation::new(Duration::from_millis(150))
+                                            .with_easing(ease_out_cubic),
+                                        |el, delta| el.opacity(delta),
+                                    )
+                                    .into_any_element()
+                                } else {
+                                    el.into_any_element()
+                                }
+                            }),
+                    )
                     .child(
                         div()
                             .flex()

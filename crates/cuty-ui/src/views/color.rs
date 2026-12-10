@@ -2,7 +2,7 @@ use cuty_core::color::RgbColor;
 use cuty_platform::copy_to_clipboard;
 use gpui::*;
 
-use crate::components::keycap;
+use crate::components::{back_chevron, keycap};
 use crate::theme::*;
 use crate::{CutyLauncher, ViewMode};
 
@@ -131,34 +131,22 @@ impl CutyLauncher {
                     .h(px(HEADER_HEIGHT))
                     .items_center()
                     .justify_between()
-                    .px_3()
-                    .rounded(px(10.0))
-                    .bg(rgb(p.elevated))
-                    .border_1()
-                    .border_color(rgb(p.subtle_border))
+                    .px_4()
+                    .border_b_1()
+                    .border_color(rgba(0xffffff14))
                     .child(
                         div()
                             .flex()
                             .items_center()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .id("color-back-btn")
-                                    .cursor_pointer()
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.view_mode = ViewMode::Launcher;
-                                        this.input.clear();
-                                        this.recompute_matches();
-                                        cx.notify();
-                                    }))
-                                    .px_2()
-                                    .py_0p5()
-                                    .rounded_md()
-                                    .bg(rgb(p.hover))
-                                    .text_xs()
-                                    .text_color(rgb(p.accent))
-                                    .child("← Back"),
-                            )
+                            .gap_3()
+                            .child(back_chevron("color-back-btn", p).on_click(cx.listener(
+                                |this, _, _, cx| {
+                                    this.view_mode = ViewMode::Launcher;
+                                    this.input.clear();
+                                    this.recompute_matches();
+                                    cx.notify();
+                                },
+                            )))
                             .child(
                                 div()
                                     .text_sm()

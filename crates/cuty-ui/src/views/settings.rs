@@ -1,7 +1,11 @@
-use cuty_core::{BackdropMode, SizePreset, ThemePreset};
-use gpui::*;
+use std::time::Duration;
 
-use crate::components::keycap;
+use cuty_core::{BackdropMode, SizePreset, ThemePreset};
+use gpui::prelude::FluentBuilder;
+use gpui::*;
+use gpui_scroll::{ScrollableExt, ScrollbarLayout};
+
+use crate::components::{back_chevron, ease_out_cubic, keycap};
 use crate::theme::*;
 use crate::{CutyLauncher, ViewMode};
 
@@ -443,34 +447,22 @@ impl CutyLauncher {
                     .h(px(HEADER_HEIGHT))
                     .items_center()
                     .justify_between()
-                    .px_3()
-                    .rounded(px(10.0))
-                    .bg(rgb(p.elevated))
-                    .border_1()
-                    .border_color(rgb(p.subtle_border))
+                    .px_4()
+                    .border_b_1()
+                    .border_color(rgba(0xffffff14))
                     .child(
                         div()
                             .flex()
                             .items_center()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .id("settings-back-btn")
-                                    .cursor_pointer()
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.view_mode = ViewMode::Launcher;
-                                        this.input.clear();
-                                        this.recompute_matches();
-                                        cx.notify();
-                                    }))
-                                    .px_2()
-                                    .py_0p5()
-                                    .rounded_md()
-                                    .bg(rgb(p.hover))
-                                    .text_xs()
-                                    .text_color(rgb(p.accent))
-                                    .child("← Back"),
-                            )
+                            .gap_3()
+                            .child(back_chevron("settings-back-btn", p).on_click(cx.listener(
+                                |this, _, _, cx| {
+                                    this.view_mode = ViewMode::Launcher;
+                                    this.input.clear();
+                                    this.recompute_matches();
+                                    cx.notify();
+                                },
+                            )))
                             .child(
                                 div()
                                     .text_sm()
@@ -593,9 +585,29 @@ impl CutyLauncher {
                                     } else {
                                         rgb(0xa1a1aa)
                                     })
-                                    .child(if startup_on { "ON" } else { "OFF" }),
+                                    .child(if startup_on { "ON" } else { "OFF" })
+                                    .map(|el| {
+                                        if self.settings_feedback_revision > 0 {
+                                            el.with_animation(
+                                                ("startup-badge", self.settings_feedback_revision),
+                                                Animation::new(Duration::from_millis(130))
+                                                    .with_easing(ease_out_cubic),
+                                                |el, delta| el.opacity(0.7 + delta * 0.3),
+                                            )
+                                            .into_any_element()
+                                        } else {
+                                            el.into_any_element()
+                                        }
+                                    }),
                             ),
-                    ),
+                    )
+                    .with_scrollbar("settings-sb", &self.settings_scroll)
+                    .h(px(body_h))
+                    .flex_shrink_0()
+                    .scrollbar_w(5.0, 8.0)
+                    .scrollbar_rounded(999.0)
+                    .scrollbar_auto_hide(true)
+                    .scrollbar_layout(ScrollbarLayout::Reserved),
             )
             .child(
                 div()
