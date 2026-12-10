@@ -109,6 +109,7 @@ struct CutyLauncher {
     icons: HashMap<String, PathBuf>,
     rates: Option<DollarRates>,
     clipboard: ClipboardHistory,
+    search_history: SearchHistory,
     clipboard_clear_confirm: bool,
     clipboard_selection_revision: usize,
     clipboard_wheel_accumulator: f32,
@@ -330,6 +331,7 @@ impl CutyLauncher {
             icons: HashMap::new(),
             rates,
             clipboard,
+            search_history: SearchHistory::default(),
             clipboard_clear_confirm: false,
             clipboard_selection_revision: 0,
             clipboard_wheel_accumulator: 0.0,
@@ -552,6 +554,7 @@ impl CutyLauncher {
 
     fn hide(&mut self, cx: &mut Context<Self>) {
         self.is_visible = false;
+        self.search_history.reset_cursor();
         self.view_mode = ViewMode::Launcher;
         self.last_view_mode = ViewMode::Launcher;
         self.returned_from_subview = false;
@@ -1035,6 +1038,7 @@ impl CutyLauncher {
         let Some(entry) = self.matches.get(index).cloned() else {
             return;
         };
+        self.search_history.record(self.input.text());
 
         match entry.item.action {
             ItemAction::Launch(target_id) => match launch_target(&target_id) {
@@ -1356,6 +1360,7 @@ impl CutyLauncher {
                     if let Some(selected) = self.input.selected_text().map(str::to_owned) {
                         let _ = copy_to_clipboard(&selected);
                         if self.input.backspace() {
+                            self.search_history.reset_cursor();
                             self.recompute_matches();
                         }
                         cx.notify();
@@ -1370,6 +1375,7 @@ impl CutyLauncher {
                             .filter(|c| !c.is_control())
                             .collect();
                         if self.input.insert_str(&clean) {
+                            self.search_history.reset_cursor();
                             self.recompute_matches();
                             cx.notify();
                         }
@@ -1378,6 +1384,7 @@ impl CutyLauncher {
                 }
                 "backspace" => {
                     if self.input.backspace_word() {
+                        self.search_history.reset_cursor();
                         self.recompute_matches();
                         cx.notify();
                     }
@@ -1402,11 +1409,13 @@ impl CutyLauncher {
             }
             "backspace" => {
                 if self.input.backspace() {
+                    self.search_history.reset_cursor();
                     self.recompute_matches();
                 }
             }
             "delete" => {
                 if self.input.delete() {
+                    self.search_history.reset_cursor();
                     self.recompute_matches();
                 }
             }
@@ -1416,35 +1425,63 @@ impl CutyLauncher {
             "end" => self.input.move_end(mods.shift),
             "space" if !mods.control && !mods.alt && !mods.platform => {
                 if self.input.insert_str(" ") {
+                    self.search_history.reset_cursor();
                     self.recompute_matches();
                 }
             }
             "up" => {
-                self.suppress_row_hover = true;
-                let prev = self.selected_index;
-                self.selected_index = self.selected_index.saturating_sub(1);
-                if self.selected_index < self.scroll_offset {
-                    self.scroll_offset = self.selected_index;
-                    self.launcher_list_scroll
-                        .scroll_to_item(self.selected_index, ScrollStrategy::Top);
-                }
-                if self.selected_index != prev {
-                    self.launcher_selection_revision =
-                        self.launcher_selection_revision.wrapping_add(1);
+                if self.search_history.cursor.is_some()
+                    || (self.input.is_empty() && self.selected_index == 0)
+                {
+                    if let Some(recalled) = self.search_history.step_up().map(str::to_owned) {
+                        self.input.set_text(recalled);
+                        self.recompute_matches();
+                    }
+                } else {
+                    self.suppress_row_hover = true;
+                    let prev = self.selected_index;
+                    self.selected_index = self.selected_index.saturating_sub(1);
+                    if self.selected_index < self.scroll_offset {
+                        self.scroll_offset = self.selected_index;
+                        self.launcher_list_scroll
+                            .scroll_to_item(self.selected_index, ScrollStrategy::Top);
+                    }
+                    if self.selected_index != prev {
+                        self.launcher_selection_revision =
+                            self.launcher_selection_revision.wrapping_add(1);
+                    }
                 }
             }
             "down" => {
-                self.suppress_row_hover = true;
-                let total = self.matches.len();
-                if total > 0 && self.selected_index + 1 < total {
-                    self.selected_index += 1;
-                    if self.selected_index >= self.scroll_offset + visible_rows {
-                        self.scroll_offset = self.selected_index + 1 - visible_rows;
-                        self.launcher_list_scroll
-                            .scroll_to_item(self.selected_index, ScrollStrategy::Bottom);
+                if self.search_history.cursor.is_some() {
+                    match self
+                        .search_history
+                        .step_down()
+                        .map(|opt| opt.map(str::to_owned))
+                    {
+                        Some(Some(recalled)) => {
+                            self.input.set_text(recalled);
+                            self.recompute_matches();
+                        }
+                        Some(None) => {
+                            self.input.clear();
+                            self.recompute_matches();
+                        }
+                        None => {}
                     }
-                    self.launcher_selection_revision =
-                        self.launcher_selection_revision.wrapping_add(1);
+                } else {
+                    self.suppress_row_hover = true;
+                    let total = self.matches.len();
+                    if total > 0 && self.selected_index + 1 < total {
+                        self.selected_index += 1;
+                        if self.selected_index >= self.scroll_offset + visible_rows {
+                            self.scroll_offset = self.selected_index + 1 - visible_rows;
+                            self.launcher_list_scroll
+                                .scroll_to_item(self.selected_index, ScrollStrategy::Bottom);
+                        }
+                        self.launcher_selection_revision =
+                            self.launcher_selection_revision.wrapping_add(1);
+                    }
                 }
             }
             "enter" | "return" => {
@@ -1459,6 +1496,7 @@ impl CutyLauncher {
                     && !ch.chars().any(char::is_control)
                 {
                     if self.input.insert_str(ch) {
+                        self.search_history.reset_cursor();
                         self.recompute_matches();
                     }
                 }
@@ -1531,6 +1569,56 @@ fn merge_quicklinks(items: &mut Vec<LauncherItem>, quicklinks: &[Quicklink]) {
     }
 }
 
+#[derive(Debug, Default)]
+struct SearchHistory {
+    entries: Vec<String>,
+    cursor: Option<usize>,
+}
+
+impl SearchHistory {
+    const MAX_ENTRIES: usize = 25;
+
+    fn record(&mut self, query: &str) {
+        let trimmed = query.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        self.entries.retain(|existing| existing != trimmed);
+        self.entries.insert(0, trimmed.to_owned());
+        self.entries.truncate(Self::MAX_ENTRIES);
+        self.cursor = None;
+    }
+
+    fn reset_cursor(&mut self) {
+        self.cursor = None;
+    }
+
+    fn step_up(&mut self) -> Option<&str> {
+        if self.entries.is_empty() {
+            return None;
+        }
+        let next = match self.cursor {
+            None => 0,
+            Some(idx) if idx + 1 < self.entries.len() => idx + 1,
+            Some(idx) => idx,
+        };
+        self.cursor = Some(next);
+        self.entries.get(next).map(String::as_str)
+    }
+
+    fn step_down(&mut self) -> Option<Option<&str>> {
+        let idx = self.cursor?;
+        if idx == 0 {
+            self.cursor = None;
+            Some(None)
+        } else {
+            let next = idx - 1;
+            self.cursor = Some(next);
+            Some(self.entries.get(next).map(String::as_str))
+        }
+    }
+}
+
 fn main() {
     let start_hidden = std::env::args().any(|arg| arg == "--background");
     let config = load_or_create_config();
@@ -1561,4 +1649,37 @@ fn main() {
         })
         .expect("failed to open Cuty window");
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::SearchHistory;
+
+    #[test]
+    fn search_history_deduplicates_and_recalls_most_recent_first() {
+        let mut history = SearchHistory::default();
+        history.record("  ");
+        history.record("calc 2+2");
+        history.record("terminal");
+        history.record("calc 2+2");
+
+        assert_eq!(history.step_up(), Some("calc 2+2"));
+        assert_eq!(history.step_up(), Some("terminal"));
+        assert_eq!(history.step_up(), Some("terminal"));
+        assert_eq!(history.step_down(), Some(Some("calc 2+2")));
+        assert_eq!(history.step_down(), Some(None));
+        assert_eq!(history.step_down(), None);
+    }
+
+    #[test]
+    fn search_history_caps_entries_and_resets_cursor() {
+        let mut history = SearchHistory::default();
+        for i in 0..30 {
+            history.record(&format!("query-{i}"));
+        }
+        assert_eq!(history.entries.len(), SearchHistory::MAX_ENTRIES);
+        assert_eq!(history.step_up(), Some("query-29"));
+        history.reset_cursor();
+        assert_eq!(history.cursor, None);
+    }
 }

@@ -14,6 +14,15 @@ license = "MIT"
 [profile.dev]
 debug = "line-tables-only"
 
+[profile.dev.package.gpui]
+opt-level = 1
+
+[profile.dev.package.taffy]
+opt-level = 1
+
+[profile.dev.package.gpui-scroll]
+opt-level = 1
+
 [profile.release]
 opt-level = "s"
 lto = "fat"
