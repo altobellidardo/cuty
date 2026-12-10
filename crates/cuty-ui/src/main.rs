@@ -109,6 +109,9 @@ struct CutyLauncher {
     icons: HashMap<String, PathBuf>,
     rates: Option<DollarRates>,
     clipboard: ClipboardHistory,
+    clipboard_clear_confirm: bool,
+    clipboard_selection_revision: usize,
+    clipboard_wheel_accumulator: f32,
     sysmon: SystemSnapshot,
     prev_cpu: Option<CpuSample>,
     picked_color: Option<RgbColor>,
@@ -271,7 +274,14 @@ impl CutyLauncher {
                                         && launcher.clipboard.push(text)
                                     {
                                         save_clipboard_history(&launcher.clipboard);
+                                        launcher.clipboard_clear_confirm = false;
                                         if launcher.view_mode == ViewMode::Clipboard {
+                                            launcher.selected_index = 0;
+                                            launcher.scroll_offset = 0;
+                                            launcher.clipboard_wheel_accumulator = 0.0;
+                                            launcher.clipboard_selection_revision = launcher
+                                                .clipboard_selection_revision
+                                                .wrapping_add(1);
                                             cx.notify();
                                         }
                                     }
@@ -307,6 +317,9 @@ impl CutyLauncher {
             icons: HashMap::new(),
             rates,
             clipboard,
+            clipboard_clear_confirm: false,
+            clipboard_selection_revision: 0,
+            clipboard_wheel_accumulator: 0.0,
             sysmon: SystemSnapshot::default(),
             prev_cpu: None,
             picked_color: None,
@@ -489,6 +502,8 @@ impl CutyLauncher {
     fn hide(&mut self, cx: &mut Context<Self>) {
         self.is_visible = false;
         self.view_mode = ViewMode::Launcher;
+        self.clipboard_clear_confirm = false;
+        self.clipboard_wheel_accumulator = 0.0;
         self.action_menu_open = false;
         self.action_menu_index = 0;
         self.action_menu_confirm_delete = false;
@@ -1043,6 +1058,10 @@ impl CutyLauncher {
                 self.input.clear();
                 self.selected_index = 0;
                 self.scroll_offset = 0;
+                self.clipboard_clear_confirm = false;
+                self.clipboard_wheel_accumulator = 0.0;
+                self.clipboard_selection_revision =
+                    self.clipboard_selection_revision.wrapping_add(1);
                 self.error_message = None;
                 cx.notify();
             }

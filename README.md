@@ -2,7 +2,7 @@
 
 A Windows-first, ultra-low-resource desktop launcher built 100% in Rust with [`gpui`](https://www.gpui.rs/) and Hexagonal Architecture.
 
-Cuty stays resident in the Windows system tray at **~2 MB RAM idle (~5 MB active)** and **0% idle CPU**, opening instantaneously with a global hotkey (`Alt+Space`).
+Cuty stays resident in the Windows system tray. Resource use depends on the machine and visibility state; see the latest recorded run below or use the benchmark script to measure your own system.
 
 ![Cuty live demo](assets/cuty-demo.gif)
 
@@ -40,7 +40,7 @@ Everything is accessible directly from the floating capsule search bar — no `/
 | **Simple Markdown Notes** | Split-view keyboard-first scratchpad (`Notes` / `notas`) with optional title, soft-wrapped multiline editor, auto-save to `%APPDATA%\cuty\notes\*.md`, instant zero-friction quick capture (`note <text>` / `nota <text>`), Pin (`Ctrl+P`), Copy (`Ctrl+Shift+C`), and inline delete (`Ctrl+D`). |
 | **Timer & Stopwatch** | Inline quick countdowns (`timer 5m coffee` / `temporizador`) with Windows alarm chime + dedicated **Timer** and **Stopwatch** views with laps and live footer badge. |
 | **Calculator & Currency** | Safe inline math parser (`+ - * / % ^`, parentheses, `pi`, `tau`, `e`) + live Argentina USD rates (**Oficial**, **Blue**, **Cripto** with Venta/Compra via `dolarapi.com` and 15-min local cache). |
-| **Clipboard History** | Event-driven Win32 `AddClipboardFormatListener` (0% idle CPU) with zero-clone searchable history persisted in `%APPDATA%\cuty\clipboard.txt`. |
+| **Clipboard History** | Event-driven Win32 `AddClipboardFormatListener` (0% idle CPU) with searchable text history, mouse-wheel and keyboard navigation, selected-item preview, and persistence in `%APPDATA%\cuty\clipboard.txt`. |
 | **System Resource Monitor** | Live CPU/RAM usage and top 12 memory processes via native Win32 APIs (`GetSystemTimes`, `GlobalMemoryStatusEx`, Toolhelp32) with `Del` to terminate processes. |
 | **Color Picker & Converter** | Floating live Win32 color preview pill (`swatch + #HEX`) following the cursor + inline & dedicated `HEX ↔ RGB ↔ HSL` conversion. |
 | **Screen QR & Screenshot** | Local virtual-screen capture (`BitBlt`) for offline QR decoding (`rqrr`, multi-QR with screen-region tags) and instant **Screenshot to Clipboard** (`shot` → `CF_BITMAP`). |
@@ -62,6 +62,8 @@ Everything is accessible directly from the floating capsule search bar — no `/
 | **Settings** | `↑` / `↓` and `←` / `→` | Navigate sections and adjust theme, size, hotkey, backdrop, or opacity live |
 | **Sub-views** | `Esc` | Cancel confirmation → clear filter / unfocus editor → return to main search |
 | **Clipboard / Sysmon** | `Del` | Remove clipboard entry / terminate selected process |
+| **Clipboard** | Mouse wheel | Navigate history |
+| **Clipboard** | `Esc` | Cancel “Clear all” confirmation / return to search |
 
 ## Architecture
 
@@ -80,22 +82,42 @@ Cuty follows Hexagonal Architecture (Ports & Adapters) across three modular work
 
 ## Performance Benchmarks
 
-Measured on Windows 11 (x64) with the optimized release build (`cargo build --release -p cuty-ui`, `WorkingSetPrivate` / Task Manager Memory column):
+The table records one 60-second run per phase on the release binary on 2026-12-10 (60 samples per phase). The phases used separate Cuty processes, so treat the comparison as indicative rather than paired. These are host-specific observations, not performance guarantees. Working set is resident memory; private bytes are committed private memory. The script reports memory in MiB. Older Task Manager readings of 4.9 MB idle and 24.8 MB visible used private working set, so they are not directly comparable to these columns.
 
 | Metric | Cuty (`cuty.exe`) | Notes |
 |---|---|---|
-| **Release Binary Size** | **6.67 MB** | Single self-contained `.exe` (`opt-level = "s"`, `lto = "fat"`, `codegen-units = 1`, stripped) |
-| **Idle RAM (`--background`)** | **4.9 MB** | Private Working Set (Task Manager) after async startup trim (`HeapCompact` + `SetProcessWorkingSetSizeEx`) |
-| **Active RAM (visible)** | **24.8 MB** | Full Direct3D11 GPUI floating glass window with cached icons & favicons |
-| **Idle CPU** | **0.0%** | Steady-state idle; event-driven Win32 message loop, zero polling |
+| **Release Binary Size** | **6.69 MiB** | Single self-contained `.exe` (`opt-level = "s"`, `lto = "fat"`, `codegen-units = 1`, stripped) |
+| **Background-idle working set** | **12.59 MiB median / 12.59 MiB p95** | 60-second capture after a 30-second startup warm-up |
+| **Visible working set** | **22.43 MiB median / 22.50 MiB p95** | 60-second capture with the launcher visible and focused |
+| **Background-idle private bytes** | **29.11 MiB median / 29.11 MiB p95** | Committed private memory |
+| **Visible private bytes** | **36.18 MiB median / 36.26 MiB p95** | Committed private memory |
+| **Background-idle CPU** | **0.055% average / 0.194% p95** | Normalized to all logical processors |
+| **Visible CPU** | **0.402% average / 0.964% p95** | Normalized to all logical processors |
 | **Unit Test Suite (`cuty-core` + `cuty-platform`)** | **55 tests in < 0.05s** | Pure Rust fuzzy search, `{query}` quicklinks, Markdown notes, calculator, currency & Win32 ABI checks |
+
+### Reproduce resource measurements
+
+Build the release executable and start exactly one Cuty process. Keep the app in the named state for each run; the script records working set, private bytes, and CPU normalized to all logical processors.
+
+```powershell
+cargo build --release -p cuty-ui
+# Close any running Cuty instance first, so the script sees exactly one process.
+Start-Process -FilePath .\target\release\cuty.exe -ArgumentList '--background'
+$run = Get-Date -Format 'yyyyMMdd-HHmmss'
+.\scripts\benchmark.ps1 -Phase background-idle -StartDelaySeconds 30 -DurationSeconds 60 -CsvPath ".\target\bench-idle-$run.csv"
+# During this 15-second delay, press Alt+Space to show Cuty; leave it visible and focused:
+.\scripts\benchmark.ps1 -Phase visible -StartDelaySeconds 15 -DurationSeconds 60 -CsvPath ".\target\bench-visible-$run.csv"
+# After sampling, press Alt+Space again to hide Cuty and return to the PowerShell output.
+```
+
+Close any other Cuty instances before starting; the script requires exactly one process. Wait through the idle warm-up so startup is excluded. During the visible capture, keep Cuty focused: it hides itself when another window becomes active. Run both phases on the same machine and build, and compare the medians and p95 values in the summary output; the CSV files contain raw samples. The script does not inspect window visibility, and hotkey-to-visible latency is not measured automatically.
 
 ## Engineering Highlights
 
 | Goal | Implementation & Measured Result |
 |------|----------------------------------|
-| **~2 MB Idle RAM / ~5 MB Active** | On `hide()`, Cuty drops transient buffers (`Vec::new()`), cancels all async tasks, compacts the process heap (`HeapCompact`), and trims unused working-set pages (`SetProcessWorkingSetSizeEx`) — dropping idle RAM from ~25 MB to **~2 MB** with instant reopen. |
-| **0% Idle CPU** | Zero polling loops: global hotkeys (`RegisterHotKey`), system tray (`Shell_NotifyIconW`), and clipboard history (`AddClipboardFormatListener`) run on a single Win32 message loop (`GetMessageW`), while cursor blink, clock, and System Monitor timers only exist while their views are visible. |
+| **Low idle memory** | On `hide()`, Cuty drops transient buffers (`Vec::new()`), cancels view-specific async tasks, compacts the process heap (`HeapCompact`), and trims unused working-set pages (`SetProcessWorkingSetSizeEx`). The latest run measured **12.59 MiB working set** and **29.11 MiB private bytes** in the background-idle phase. |
+| **Low Idle CPU** | The latest background-idle capture averaged **0.055% CPU**. There are no polling loops: global hotkeys (`RegisterHotKey`), system tray (`Shell_NotifyIconW`), and clipboard history (`AddClipboardFormatListener`) run on a single Win32 message loop (`GetMessageW`), while cursor blink, clock, and System Monitor timers only exist while their views are visible. |
 | **Native Windows Polish (No Electron)** | Frameless translucent GPUI Direct3D11 window with Win32 DWM attributes (`DWMNCRP_DISABLED`, `DWMWCP_DONOTROUND`, `DWMWA_COLOR_NONE`), optional click-through dimmed Win32 backdrop (`WS_EX_LAYERED`), hidden from Taskbar/`Alt+Tab`, embedded monochrome SVG `AssetSource`, and STA COM `ShellExecuteExW` + `AllowSetForegroundWindow`. |
 | **Zero-Dependency Local Utilities** | Offline QR decoding (`BitBlt` + `rqrr`), direct `CF_BITMAP` screenshots, native Win32/GDI floating eyedropper preview pill, native `IFileOpenDialog` folder picker, Core Audio `IAudioEndpointVolume` live mute/volume, WinRT Bluetooth radio state/toggle, and `winhttp.dll` currency & favicon fetching — keeping the release binary under **~7 MB** (`opt-level = "s"`, thin LTO, stripped). |
 

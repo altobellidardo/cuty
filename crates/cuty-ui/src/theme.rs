@@ -11,6 +11,7 @@ pub const ROW_GAP: f32 = 4.0;
 pub const HEADER_HEIGHT: f32 = 48.0;
 pub const DETACHED_GAP: f32 = 10.0;
 pub const FOOTER_HEIGHT: f32 = 32.0;
+pub const CLIPBOARD_DETAIL_HEIGHT: f32 = 72.0;
 pub const OUTER_PADDING: f32 = 12.0;
 pub const SECTION_GAP: f32 = 8.0;
 pub const SHADOW_MARGIN: f32 = 48.0;

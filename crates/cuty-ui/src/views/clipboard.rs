@@ -1,3 +1,6 @@
+use std::ops::Range;
+use std::time::Duration;
+
 use cuty_core::clipboard::ClipboardHistory;
 use cuty_platform::{copy_to_clipboard, save_clipboard_history};
 use gpui::prelude::FluentBuilder;
@@ -8,6 +11,16 @@ use crate::theme::*;
 use crate::{CutyLauncher, ViewMode};
 
 impl CutyLauncher {
+    fn clipboard_visible_rows(&self) -> usize {
+        self.visible_rows().saturating_sub(2).max(1)
+    }
+
+    fn mark_clipboard_selection_changed(&mut self) {
+        self.clipboard_selection_revision = self.clipboard_selection_revision.wrapping_add(1);
+        self.clipboard_wheel_accumulator = 0.0;
+        self.clipboard_clear_confirm = false;
+    }
+
     pub(crate) fn handle_clipboard_key_down(
         &mut self,
         key: &str,
@@ -15,7 +28,7 @@ impl CutyLauncher {
         key_char: &Option<String>,
         cx: &mut Context<Self>,
     ) {
-        let visible_rows = self.visible_rows();
+        let visible_rows = self.clipboard_visible_rows();
 
         if mods.control && !mods.alt && !mods.platform {
             match key.to_ascii_lowercase().as_str() {
@@ -28,6 +41,7 @@ impl CutyLauncher {
                     if self.input.backspace_word() {
                         self.selected_index = 0;
                         self.scroll_offset = 0;
+                        self.mark_clipboard_selection_changed();
                         cx.notify();
                     }
                     return;
@@ -38,17 +52,23 @@ impl CutyLauncher {
 
         match key {
             "escape" => {
-                self.view_mode = ViewMode::Launcher;
-                self.input.clear();
-                self.recompute_matches();
+                if self.clipboard_clear_confirm {
+                    self.clipboard_clear_confirm = false;
+                } else {
+                    self.view_mode = ViewMode::Launcher;
+                    self.input.clear();
+                    self.recompute_matches();
+                }
             }
             "backspace" => {
                 if self.input.is_empty() {
                     self.view_mode = ViewMode::Launcher;
+                    self.clipboard_clear_confirm = false;
                     self.recompute_matches();
                 } else if self.input.backspace() {
                     self.selected_index = 0;
                     self.scroll_offset = 0;
+                    self.mark_clipboard_selection_changed();
                 }
             }
             "delete" => {
@@ -65,6 +85,10 @@ impl CutyLauncher {
                     if new_len > 0 && self.selected_index >= new_len {
                         self.selected_index = new_len - 1;
                     }
+                    self.scroll_offset = self
+                        .scroll_offset
+                        .min(new_len.saturating_sub(visible_rows));
+                    self.mark_clipboard_selection_changed();
                 }
             }
             "left" => self.input.move_left(mods.shift),
@@ -75,12 +99,16 @@ impl CutyLauncher {
                 if self.input.insert_str(" ") {
                     self.selected_index = 0;
                     self.scroll_offset = 0;
+                    self.mark_clipboard_selection_changed();
                 }
             }
             "up" => {
-                self.selected_index = self.selected_index.saturating_sub(1);
-                if self.selected_index < self.scroll_offset {
-                    self.scroll_offset = self.selected_index;
+                if self.selected_index > 0 {
+                    self.selected_index -= 1;
+                    if self.selected_index < self.scroll_offset {
+                        self.scroll_offset = self.selected_index;
+                    }
+                    self.mark_clipboard_selection_changed();
                 }
             }
             "down" => {
@@ -90,6 +118,7 @@ impl CutyLauncher {
                     if self.selected_index >= self.scroll_offset + visible_rows {
                         self.scroll_offset = self.selected_index + 1 - visible_rows;
                     }
+                    self.mark_clipboard_selection_changed();
                 }
             }
             "enter" | "return" => {
@@ -113,6 +142,7 @@ impl CutyLauncher {
                     if self.input.insert_str(ch) {
                         self.selected_index = 0;
                         self.scroll_offset = 0;
+                        self.mark_clipboard_selection_changed();
                     }
                 }
             }
@@ -121,11 +151,44 @@ impl CutyLauncher {
         cx.notify();
     }
 
+    fn handle_clipboard_scroll_wheel(&mut self, event: &ScrollWheelEvent, cx: &mut Context<Self>) {
+        let delta_y = f32::from(event.delta.pixel_delta(px(ROW_HEIGHT)).y) / ROW_HEIGHT;
+        self.clipboard_wheel_accumulator =
+            (self.clipboard_wheel_accumulator + delta_y).clamp(-5.0, 5.0);
+        let steps = self.clipboard_wheel_accumulator.trunc() as isize;
+        if steps == 0 {
+            return;
+        }
+
+        self.clipboard_wheel_accumulator -= steps as f32;
+        let total = self.clipboard.search(self.input.text()).len();
+        if total == 0 {
+            self.selected_index = 0;
+            self.scroll_offset = 0;
+            return;
+        }
+
+        let previous_selection = self.selected_index;
+        self.selected_index = self
+            .selected_index
+            .saturating_add_signed(steps)
+            .min(total - 1);
+        if self.selected_index != previous_selection {
+            let visible_rows = self.clipboard_visible_rows();
+            if self.selected_index < self.scroll_offset {
+                self.scroll_offset = self.selected_index;
+            } else if self.selected_index >= self.scroll_offset + visible_rows {
+                self.scroll_offset = self.selected_index + 1 - visible_rows;
+            }
+            self.mark_clipboard_selection_changed();
+            cx.notify();
+        }
+    }
 
     pub(crate) fn render_clipboard_view(&self, cx: &mut Context<Self>) -> Div {
         let p = self.palette();
-        let visible_rows = self.visible_rows();
-        let list_h = list_height(self.config.size);
+        let visible_rows = self.clipboard_visible_rows();
+        let list_h = list_height(self.config.size) - CLIPBOARD_DETAIL_HEIGHT - SECTION_GAP;
 
         let hits = self.clipboard.search(self.input.text());
         let total = hits.len();
@@ -194,7 +257,11 @@ impl CutyLauncher {
                 .justify_center()
                 .text_sm()
                 .text_color(rgb(0x71717a))
-                .child("Clipboard history is empty")
+                .child(if self.clipboard.entries().is_empty() {
+                    "Clipboard history is empty"
+                } else {
+                    "No items match this filter"
+                })
         } else {
             let rows: Vec<_> = hits[scroll_offset..visible_end]
                 .iter()
@@ -205,7 +272,7 @@ impl CutyLauncher {
                     let preview = ClipboardHistory::preview(text);
                     let char_meta = format!("{} chars", text.chars().count());
 
-                    div()
+                    let row = div()
                         .id(("clip-row", idx))
                         .cursor_pointer()
                         .on_click(cx.listener(move |this, _, _, cx| {
@@ -265,9 +332,11 @@ impl CutyLauncher {
                                     div()
                                         .min_w_0()
                                         .overflow_hidden()
-                                        .text_sm()
-                                        .text_color(rgb(0xf4f4f5))
-                                        .child(preview),
+                                        .child(render_clipboard_preview(
+                                            &preview,
+                                            self.input.text(),
+                                            p,
+                                        )),
                                 ),
                         )
                         .child(
@@ -296,7 +365,19 @@ impl CutyLauncher {
                                             .child("↵"),
                                     )
                                 }),
+                        );
+
+                    if is_selected && self.is_visible {
+                        row.with_animation(
+                            ("clipboard-selection", self.clipboard_selection_revision),
+                            Animation::new(Duration::from_millis(110))
+                                .with_easing(|delta| 1.0 - (1.0 - delta).powi(3)),
+                            |element, progress| element.opacity(0.94 + progress * 0.06),
                         )
+                        .into_any_element()
+                    } else {
+                        row.into_any_element()
+                    }
                 })
                 .collect();
 
@@ -309,6 +390,17 @@ impl CutyLauncher {
                 .gap(px(ROW_GAP))
                 .children(rows)
         };
+        let list_el = list_el.on_scroll_wheel(cx.listener(|this, event, _, cx| {
+            this.handle_clipboard_scroll_wheel(event, cx);
+        }));
+
+        let selected_text = hits.get(selected_index).map(|(_, text)| *text);
+        let empty_detail_message = if self.clipboard.entries().is_empty() {
+            "Clipboard history is empty"
+        } else {
+            "No matching item to preview"
+        };
+        let detail = render_clipboard_detail(selected_text, empty_detail_message, p);
 
         div()
             .flex()
@@ -341,6 +433,8 @@ impl CutyLauncher {
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.view_mode = ViewMode::Launcher;
                                 this.input.clear();
+                                this.clipboard_clear_confirm = false;
+                                this.clipboard_wheel_accumulator = 0.0;
                                 this.recompute_matches();
                                 cx.notify();
                             }))
@@ -359,18 +453,41 @@ impl CutyLauncher {
                             .cursor_pointer()
                             .flex_shrink_0()
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.clipboard.clear();
-                                save_clipboard_history(&this.clipboard);
-                                this.selected_index = 0;
-                                this.scroll_offset = 0;
+                                if this.clipboard_clear_confirm {
+                                    this.clipboard.clear();
+                                    save_clipboard_history(&this.clipboard);
+                                    this.selected_index = 0;
+                                    this.scroll_offset = 0;
+                                    this.clipboard_clear_confirm = false;
+                                    this.mark_clipboard_selection_changed();
+                                } else {
+                                    this.clipboard_clear_confirm = true;
+                                }
                                 cx.notify();
                             }))
+                            .px_2()
+                            .py_1()
+                            .rounded_md()
+                            .bg(if self.clipboard_clear_confirm {
+                                rgb(p.active_row_bg)
+                            } else {
+                                rgb(p.hover)
+                            })
                             .text_xs()
-                            .text_color(rgb(0x71717a))
-                            .child("Clear all"),
+                            .text_color(if self.clipboard_clear_confirm {
+                                rgb(p.accent)
+                            } else {
+                                rgb(0x71717a)
+                            })
+                            .child(if self.clipboard_clear_confirm {
+                                "Confirm clear?"
+                            } else {
+                                "Clear all"
+                            }),
                     ),
             )
             .child(list_el)
+            .child(detail)
             .child(
                 div()
                     .flex()
@@ -394,9 +511,165 @@ impl CutyLauncher {
                             .child(keycap("Del", p))
                             .child("Remove")
                             .child(keycap("Esc", p))
-                            .child("Back"),
+                            .child(if self.clipboard_clear_confirm {
+                                "Cancel"
+                            } else {
+                                "Back"
+                            }),
                     ),
             )
     }
 
+}
+
+fn render_clipboard_preview(text: &str, query: &str, p: ThemePalette) -> Div {
+    let container = div()
+        .flex()
+        .min_w_0()
+        .overflow_hidden()
+        .items_center()
+        .text_sm();
+    let Some(range) = case_insensitive_match_range(text, query) else {
+        return container.text_color(rgb(0xf4f4f5)).child(text.to_owned());
+    };
+
+    let mut highlighted = container;
+    if range.start > 0 {
+        highlighted = highlighted.child(
+            div()
+                .text_color(rgb(0xf4f4f5))
+                .child(text[..range.start].to_owned()),
+        );
+    }
+    highlighted = highlighted.child(
+        div()
+            .rounded_sm()
+            .bg(rgba(p.selection_bg))
+            .text_color(rgb(0xffffff))
+            .font_weight(FontWeight::SEMIBOLD)
+            .child(text[range.clone()].to_owned()),
+    );
+    if range.end < text.len() {
+        highlighted = highlighted.child(
+            div()
+                .text_color(rgb(0xf4f4f5))
+                .child(text[range.end..].to_owned()),
+        );
+    }
+    highlighted
+}
+
+fn case_insensitive_match_range(text: &str, query: &str) -> Option<Range<usize>> {
+    let folded_query: Vec<char> = query.trim().to_lowercase().chars().collect();
+    if folded_query.is_empty() {
+        return None;
+    }
+
+    let folded_text: Vec<(char, usize, usize)> = text
+        .char_indices()
+        .flat_map(|(start, ch)| {
+            let end = start + ch.len_utf8();
+            ch.to_lowercase()
+                .map(move |folded| (folded, start, end))
+        })
+        .collect();
+    if folded_query.len() > folded_text.len() {
+        return None;
+    }
+
+    folded_text
+        .windows(folded_query.len())
+        .position(|window| {
+            window
+                .iter()
+                .map(|(ch, _, _)| *ch)
+                .eq(folded_query.iter().copied())
+        })
+        .map(|start| {
+            let end = start + folded_query.len() - 1;
+            folded_text[start].1..folded_text[end].2
+        })
+}
+
+fn render_clipboard_detail(
+    text: Option<&str>,
+    empty_message: &'static str,
+    p: ThemePalette,
+) -> Div {
+    let Some(text) = text else {
+        return div()
+            .flex()
+            .flex_col()
+            .h(px(CLIPBOARD_DETAIL_HEIGHT))
+            .flex_shrink_0()
+            .justify_center()
+            .px_3()
+            .rounded_lg()
+            .bg(rgb(p.elevated))
+            .border_1()
+            .border_color(rgb(p.subtle_border))
+            .text_xs()
+            .text_color(rgb(0x71717a))
+            .child(empty_message);
+    };
+
+    let line_count = text.lines().count().max(1);
+    div()
+        .flex()
+        .flex_col()
+        .h(px(CLIPBOARD_DETAIL_HEIGHT))
+        .flex_shrink_0()
+        .gap_1()
+        .px_3()
+        .py_1p5()
+        .rounded_lg()
+        .bg(rgb(p.elevated))
+        .border_1()
+        .border_color(rgb(p.subtle_border))
+        .child(
+            div()
+                .flex_shrink_0()
+                .text_xs()
+                .text_color(rgb(0x8b8b96))
+                .child(format!(
+                    "Selected · {} chars · {line_count} lines",
+                    text.chars().count()
+                )),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_h_0()
+                .overflow_hidden()
+                .text_sm()
+                .text_color(rgb(0xf4f4f5))
+                .child(text.to_owned()),
+        )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::case_insensitive_match_range;
+
+    #[test]
+    fn clipboard_highlighting_uses_utf8_byte_boundaries() {
+        assert_eq!(
+            case_insensitive_match_range("Café au lait", "AFÉ"),
+            Some(1..5)
+        );
+    }
+
+    #[test]
+    fn clipboard_highlighting_maps_lowercase_expansions_to_source_characters() {
+        assert_eq!(
+            case_insensitive_match_range("İstanbul", "i\u{307}s"),
+            Some(0..3)
+        );
+    }
+
+    #[test]
+    fn clipboard_highlighting_returns_none_for_missing_or_empty_queries() {
+        assert_eq!(case_insensitive_match_range("snippet", ""), None);
+        assert_eq!(case_insensitive_match_range("snippet", "other"), None);
+    }
 }
