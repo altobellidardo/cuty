@@ -146,6 +146,53 @@ fn clipboard_history_path() -> Option<PathBuf> {
         .map(|dir| PathBuf::from(dir).join("cuty").join("clipboard.txt"))
 }
 
+/// Returns `%APPDATA%\cuty\clipboard_images\`.
+pub fn clipboard_images_dir() -> Option<PathBuf> {
+    std::env::var("APPDATA")
+        .ok()
+        .map(|dir| PathBuf::from(dir).join("cuty").join("clipboard_images"))
+}
+
+/// Resolves a safe single-segment clipboard image filename inside `%APPDATA%\cuty\clipboard_images\`.
+pub fn clipboard_image_path(file_name: &str) -> Option<PathBuf> {
+    if file_name.is_empty()
+        || file_name.contains('/')
+        || file_name.contains('\\')
+        || file_name.contains("..")
+    {
+        return None;
+    }
+    clipboard_images_dir().map(|dir| dir.join(file_name))
+}
+
+/// Saves RGBA pixels as an uncompressed PNG in `%APPDATA%\cuty\clipboard_images\` and returns
+/// `(file_name, byte_len)` on success.
+pub fn save_clipboard_image(
+    hash: u64,
+    width: u32,
+    height: u32,
+    rgba: &[u8],
+) -> Option<(String, u64)> {
+    let dir = clipboard_images_dir()?;
+    let _ = fs::create_dir_all(&dir);
+    let file_name = format!("clip_{hash:016x}.png");
+    let path = dir.join(&file_name);
+    if !path.exists() {
+        crate::icons::write_uncompressed_rgba_png(&path, width, height, rgba).ok()?;
+    }
+    let byte_len = fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+    Some((file_name, byte_len))
+}
+
+/// Deletes cached clipboard image PNG files by filename.
+pub fn delete_clipboard_images(file_names: &[String]) {
+    for name in file_names {
+        if let Some(path) = clipboard_image_path(name) {
+            let _ = fs::remove_file(path);
+        }
+    }
+}
+
 /// Loads persisted usage stats from `%APPDATA%\cuty\usage.tsv`.
 pub fn load_usage_stats() -> UsageStats {
     let Some(path) = usage_stats_path() else {

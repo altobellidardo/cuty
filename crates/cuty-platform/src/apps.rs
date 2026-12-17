@@ -42,7 +42,7 @@ pub fn discover_apps() -> Vec<LauncherItem> {
     // files in Start Menu\Programs, so we register them directly via their shell targets/URIs.
     add_builtin_windows_apps(&mut seen, &mut items);
 
-    items.sort_unstable_by(|a, b| a.title.to_lowercase().cmp(&b.title.to_lowercase()));
+    items.sort_by_cached_key(|a| a.title.to_lowercase());
     items
 }
 
@@ -320,11 +320,6 @@ fn shell_execute_sta(
         ))
     }
 }
-
-/// Configures the calling thread's active window as a frameless launcher:
-/// removes Windows 11 DWM border/rounding/shadow and hides it from Taskbar and `Alt+Tab`.
-/// Returns the native `HWND` (or `None` if unavailable).
-
 
 fn collect_shortcuts(
     dir: &Path,

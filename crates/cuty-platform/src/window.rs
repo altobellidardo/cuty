@@ -181,6 +181,44 @@ pub fn show_window(hwnd: isize) {
     }
 }
 
+/// Cloaks or uncloaks the window in DWM so it can render a fresh frame while invisible.
+pub fn set_window_cloaked(hwnd: isize, cloaked: bool) {
+    #[cfg(target_os = "windows")]
+    {
+        use std::ffi::c_void;
+
+        if hwnd == 0 {
+            return;
+        }
+        const DWMWA_CLOAK: u32 = 13;
+
+        #[link(name = "dwmapi")]
+        unsafe extern "system" {
+            fn DwmSetWindowAttribute(
+                hwnd: isize,
+                dw_attribute: u32,
+                pv_attribute: *const c_void,
+                cb_attribute: u32,
+            ) -> i32;
+        }
+
+        let value: i32 = if cloaked { 1 } else { 0 };
+        // SAFETY: `hwnd` is our own launcher window handle and `value` is a 4-byte BOOL.
+        unsafe {
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_CLOAK,
+                (&raw const value).cast::<c_void>(),
+                std::mem::size_of::<i32>() as u32,
+            );
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (hwnd, cloaked);
+    }
+}
+
 
 /// Resizes and re-centers the launcher window in logical pixels (accounting for Windows DPI).
 pub fn resize_and_center_window(hwnd: isize, logical_w: f32, logical_h: f32) {

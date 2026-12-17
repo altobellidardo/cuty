@@ -419,10 +419,10 @@ mod win_tray {
             let _ = AddClipboardFormatListener(hwnd);
 
             // Load embedded icon resource #1 from cuty.rc (falls back to default app icon).
-            let mut h_icon = LoadIconW(h_instance, 1usize as *const u16);
+            let mut h_icon = LoadIconW(h_instance, std::ptr::without_provenance::<u16>(1));
             if h_icon == 0 {
                 const IDI_APPLICATION: usize = 32512;
-                h_icon = LoadIconW(0, IDI_APPLICATION as *const u16);
+                h_icon = LoadIconW(0, std::ptr::without_provenance::<u16>(IDI_APPLICATION));
             }
 
             let mut nid = std::mem::zeroed::<NotifyIconDataW>();
@@ -462,9 +462,7 @@ mod win_tray {
         let status = ready_rx
             .recv()
             .map_err(|_| "Background thread stopped unexpectedly".to_owned())?;
-        if let Err(err) = status {
-            return Err(err);
-        }
+        status?;
         Ok(event_rx)
     }
 }

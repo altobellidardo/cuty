@@ -11,27 +11,33 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use cuty_core::{
-    BackdropMode, Config, ItemAction, LauncherItem, Quicklink, QuicklinkKind, ResolvedEntry,
-    SizePreset, ThemePreset, UsageStats, clipboard::ClipboardHistory, color::RgbColor,
-    currency::DollarRates, expand_quicklink_url, input::TextInput, resolve_query,
+    BackdropMode, Config, HomeMode, ItemAction, LauncherItem, Quicklink, QuicklinkKind,
+    ResolvedEntry, SizePreset, ThemePreset, UsageStats, color::RgbColor, currency::DollarRates,
+    expand_quicklink_url, input::TextInput, instant::should_query_instant_answer, resolve_query,
+    translate::{TranslationResult, detect_es_en_pair, parse_translate_query},
 };
 use cuty_platform::{
-    AudioMuteState, BackgroundEvent, BluetoothState, capture_screen_to_clipboard, cleanup_backdrop,
-    cleanup_tray, config_path, configure_launcher_window, copy_to_clipboard, discover_apps,
-    get_audio_mute_state, get_bluetooth_state, hide_window, icons::load_or_extract_icons,
+    AudioMuteState, BackgroundEvent, BluetoothState, ClipboardCapture, capture_screen_to_clipboard,
+    cleanup_backdrop, cleanup_tray, config_path, configure_launcher_window, copy_to_clipboard,
+    delete_clipboard_images, discover_apps, get_audio_mute_state, get_bluetooth_state, hide_window,
+    icons::load_or_extract_icons,
+    instant::{FetchedInstantAnswer, fetch_instant_answer},
     launch_target, launch_target_as_admin, load_clipboard_history, load_or_create_config,
     load_or_fetch_favicons, load_usage_stats, open_file_location, open_in_terminal,
     pick_screen_color_blocking,
     qr::{DetectedQr, scan_screen_qr_codes},
     rates::{load_cached_rates, refresh_rates_if_stale},
-    read_from_clipboard, resize_and_center_window, resolve_target_path, save_clipboard_history,
-    save_config, save_usage_stats, set_audio_mute, set_bluetooth_state, show_window,
-    start_background_controller, stop_timer_alert, sync_backdrop, sync_launch_at_login,
+    read_clipboard_content, read_from_clipboard, resize_and_center_window, resolve_target_path,
+    save_clipboard_history, save_clipboard_image, save_config, save_usage_stats, set_audio_mute,
+    set_bluetooth_state, set_window_cloaked, show_window, start_background_controller,
+    stop_timer_alert, sync_backdrop, sync_launch_at_login,
     sysmon::{CpuSample, SystemSnapshot, sample_system},
+    translate::translate_es_en,
     trim_process_memory, update_global_hotkey,
 };
 use gpui::*;
 use crate::theme::*;
+use crate::views::clipboard::ClipboardViewState;
 use crate::views::notes::NotesState;
 use crate::views::quicklinks::{FormReturnTarget, QuicklinkFormState, QuicklinkManagerState};
 use crate::views::timer::{ClockState, ClockTab};
@@ -60,6 +66,7 @@ pub(crate) enum ContextAction {
     OpenLocation,
     CopyPath,
     CopyUrl,
+    HideApp,
 }
 
 impl ContextAction {
@@ -73,6 +80,7 @@ impl ContextAction {
             Self::OpenLocation => "Open File Location",
             Self::CopyPath => "Copy Path",
             Self::CopyUrl => "Copy URL",
+            Self::HideApp => "Hide from Launcher",
         }
     }
 
@@ -85,6 +93,7 @@ impl ContextAction {
             Self::RunAsAdmin => "UAC",
             Self::OpenLocation => "DIR",
             Self::CopyPath | Self::CopyUrl => "CPY",
+            Self::HideApp => "HID",
         }
     }
 }
@@ -108,12 +117,8 @@ struct CutyLauncher {
     items: Vec<LauncherItem>,
     icons: HashMap<String, PathBuf>,
     rates: Option<DollarRates>,
-    clipboard: ClipboardHistory,
+    clipboard_state: ClipboardViewState,
     search_history: SearchHistory,
-    clipboard_clear_confirm: bool,
-    clipboard_selection_revision: usize,
-    clipboard_wheel_accumulator: f32,
-    clipboard_detail_scroll: ScrollHandle,
     sysmon: SystemSnapshot,
     prev_cpu: Option<CpuSample>,
     picked_color: Option<RgbColor>,
@@ -148,11 +153,21 @@ struct CutyLauncher {
     pending_query_link: Option<PendingQueryLink>,
     quicklink_form: QuicklinkFormState,
     quicklink_manager: QuicklinkManagerState,
+    pub(crate) translate_cache: HashMap<String, TranslationResult>,
+    pub(crate) translate_pending: Option<String>,
+    pub(crate) translate_error: Option<String>,
+    _translate_task: Option<Task<()>>,
+    pub(crate) instant_cache: HashMap<String, Option<FetchedInstantAnswer>>,
+    pub(crate) instant_pending: Option<String>,
+    _instant_task: Option<Task<()>>,
+    pub(crate) zen_expanded: bool,
+    pub(crate) zen_chip_index: usize,
     _blink_task: Option<Task<()>>,
     _sysmon_task: Option<Task<()>>,
     _clock_tick_task: Option<Task<()>>,
     _timer_alarm_task: Option<Task<()>>,
     _view_transition_task: Option<Task<()>>,
+    show_revision: u64,
 }
 
 impl CutyLauncher {
@@ -178,11 +193,7 @@ impl CutyLauncher {
         let usage = load_usage_stats();
         let rates = load_cached_rates();
         let mut clipboard = load_clipboard_history();
-        if let Some(current) = read_from_clipboard()
-            && clipboard.push(current)
-        {
-            save_clipboard_history(&clipboard);
-        }
+        capture_clipboard_into(&mut clipboard);
 
         // Refresh Argentina USD rates in the background if missing or older than 15 minutes.
         cx.spawn(async move |this, cx| {
@@ -283,19 +294,12 @@ impl CutyLauncher {
                                     launcher.reload_apps(cx);
                                 }
                                 BackgroundEvent::ClipboardChanged => {
-                                    if let Some(text) = read_from_clipboard()
-                                        && launcher.clipboard.push(text)
-                                    {
-                                        save_clipboard_history(&launcher.clipboard);
-                                        launcher.clipboard_clear_confirm = false;
+                                    if capture_clipboard_into(&mut launcher.clipboard_state.history) {
+                                        launcher.clipboard_state.clear_confirm = false;
                                         if launcher.view_mode == ViewMode::Clipboard {
                                             launcher.selected_index = 0;
                                             launcher.scroll_offset = 0;
-                                            launcher.clipboard_wheel_accumulator = 0.0;
-                                            launcher.clipboard_detail_scroll.scroll_to_item(0);
-                                            launcher.clipboard_selection_revision = launcher
-                                                .clipboard_selection_revision
-                                                .wrapping_add(1);
+                                            launcher.clipboard_state.mark_selection_changed();
                                             cx.notify();
                                         }
                                     }
@@ -330,12 +334,8 @@ impl CutyLauncher {
             items,
             icons: HashMap::new(),
             rates,
-            clipboard,
+            clipboard_state: ClipboardViewState::new(clipboard),
             search_history: SearchHistory::default(),
-            clipboard_clear_confirm: false,
-            clipboard_selection_revision: 0,
-            clipboard_wheel_accumulator: 0.0,
-            clipboard_detail_scroll: ScrollHandle::new(),
             sysmon: SystemSnapshot::default(),
             prev_cpu: None,
             picked_color: None,
@@ -369,11 +369,21 @@ impl CutyLauncher {
             pending_query_link: None,
             quicklink_form: QuicklinkFormState::default(),
             quicklink_manager: QuicklinkManagerState::default(),
+            translate_cache: HashMap::new(),
+            translate_pending: None,
+            translate_error: None,
+            _translate_task: None,
+            instant_cache: HashMap::new(),
+            instant_pending: None,
+            _instant_task: None,
+            zen_expanded: false,
+            zen_chip_index: 0,
             _blink_task: None,
             _sysmon_task: None,
             _clock_tick_task: None,
             _timer_alarm_task: None,
             _view_transition_task: None,
+            show_revision: 0,
         };
         if start_hidden {
             if let Some(hwnd) = launcher.hwnd {
@@ -502,6 +512,18 @@ impl CutyLauncher {
         cx.notify();
     }
 
+    fn set_home_mode(&mut self, mode: HomeMode, cx: &mut Context<Self>) {
+        if self.config.home_mode == mode {
+            return;
+        }
+        self.config.home_mode = mode;
+        self.zen_expanded = false;
+        self.zen_chip_index = 0;
+        self.settings_feedback_revision = self.settings_feedback_revision.wrapping_add(1);
+        save_config(&self.config);
+        cx.notify();
+    }
+
     fn set_hotkey(&mut self, hotkey: &str, cx: &mut Context<Self>) {
         if self.config.hotkey.eq_ignore_ascii_case(hotkey) {
             return;
@@ -554,35 +576,44 @@ impl CutyLauncher {
 
     fn hide(&mut self, cx: &mut Context<Self>) {
         self.is_visible = false;
+        self.show_revision = self.show_revision.wrapping_add(1);
         self.search_history.reset_cursor();
-        self.view_mode = ViewMode::Launcher;
-        self.last_view_mode = ViewMode::Launcher;
+        self.last_view_mode = self.view_mode;
         self.returned_from_subview = false;
         self.pending_subview = None;
         self._view_transition_task = None;
         self.suppress_row_hover = false;
-        self.launcher_list_scroll.scroll_to_item(0, ScrollStrategy::Top);
-        self.clipboard_clear_confirm = false;
-        self.clipboard_wheel_accumulator = 0.0;
         self.action_menu_open = false;
         self.action_menu_index = 0;
         self.action_menu_confirm_delete = false;
-        self.pending_query_link = None;
         self._blink_task = None;
         self._sysmon_task = None;
         self._clock_tick_task = None;
+        self._translate_task = None;
+        self._instant_task = None;
+        self.translate_pending = None;
+        self.instant_pending = None;
         stop_timer_alert();
-        self.matches = Vec::new();
-        self.qr_results = Vec::new();
-        self.sysmon.top_processes = Vec::new();
-        self.notes_state = NotesState::default();
-        self.bt_state = None;
-        self.bt_busy = false;
-        self.audio_state = None;
-        self.audio_busy = false;
+        if self.view_mode == ViewMode::Launcher {
+            self.zen_expanded = false;
+            self.zen_chip_index = 0;
+            self.launcher_list_scroll.scroll_to_item(0, ScrollStrategy::Top);
+            self.clipboard_state.reset_transient();
+            self.pending_query_link = None;
+            self.input.clear();
+            self.matches = Vec::new();
+            self.qr_results = Vec::new();
+            self.sysmon.top_processes = Vec::new();
+            self.notes_state = NotesState::default();
+            self.bt_state = None;
+            self.bt_busy = false;
+            self.audio_state = None;
+            self.audio_busy = false;
+        }
         if let Some(hwnd) = self.hwnd {
             sync_backdrop(hwnd, 0);
             hide_window(hwnd);
+            set_window_cloaked(hwnd, false);
         }
         trim_process_memory();
         cx.notify();
@@ -590,24 +621,46 @@ impl CutyLauncher {
 
     fn show(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.is_visible = true;
-        self.view_mode = ViewMode::Launcher;
+        self.show_revision = self.show_revision.wrapping_add(1);
+        let show_rev = self.show_revision;
         self.action_menu_open = false;
         self.action_menu_index = 0;
         self.action_menu_confirm_delete = false;
-        self.pending_query_link = None;
-        self.input.clear();
         self.error_message = None;
         self.cursor_visible = true;
-        self.recompute_matches();
+        if self.view_mode == ViewMode::Launcher {
+            self.zen_expanded = false;
+            self.zen_chip_index = 0;
+            self.pending_query_link = None;
+            self.input.clear();
+            self.recompute_matches();
+        } else if self.view_mode == ViewMode::SystemMonitor {
+            self.start_sysmon_task(cx);
+        }
         self.start_blink_task(cx);
         self.ensure_clock_tick_task(cx);
         if let Some(hwnd) = self.hwnd {
+            // Cloak before SW_SHOW so DWM hides the stale swapchain frame until GPUI presents the clean one.
+            set_window_cloaked(hwnd, true);
             show_window(hwnd);
-            sync_backdrop(hwnd, self.config.backdrop.alpha());
         }
         window.activate_window();
         window.focus(&self.focus_handle);
         cx.notify();
+
+        if let Some(hwnd) = self.hwnd {
+            let entity = cx.entity().downgrade();
+            window.on_next_frame(move |window, _cx| {
+                window.on_next_frame(move |_window, cx| {
+                    let _ = entity.update(cx, |launcher, _cx| {
+                        if launcher.is_visible && launcher.show_revision == show_rev {
+                            set_window_cloaked(hwnd, false);
+                            sync_backdrop(hwnd, launcher.config.backdrop.alpha());
+                        }
+                    });
+                });
+            });
+        }
     }
 
     fn toggle_visibility(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -709,6 +762,47 @@ impl CutyLauncher {
             &self.usage,
             self.rates.as_ref(),
         );
+        if !self.config.hidden_apps.is_empty() {
+            self.matches
+                .retain(|entry| !self.config.hidden_apps.iter().any(|id| id == &entry.item.id));
+        }
+
+        let trimmed = self.input.text().trim();
+        if let Some(source_text) = parse_translate_query(trimmed) {
+            let (from_lang, to_lang) = detect_es_en_pair(source_text);
+            let cached = self.translate_cache.get(source_text);
+            let title = cached
+                .map(|r| r.translated.clone())
+                .unwrap_or_else(|| source_text.to_owned());
+            let action_text = title.clone();
+            self.matches.insert(
+                0,
+                ResolvedEntry {
+                    item: LauncherItem {
+                        id: "tr:result".to_owned(),
+                        title,
+                        subtitle: format!("{} -> {}", from_lang.to_uppercase(), to_lang.to_uppercase()),
+                        aliases: Vec::new(),
+                        action: ItemAction::CopyToClipboard(action_text),
+                    },
+                    matched_indices: Vec::new(),
+                },
+            );
+        } else if should_query_instant_answer(trimmed)
+            && let Some(Some(fetched)) = self.instant_cache.get(&trimmed.to_ascii_lowercase())
+        {
+            self.matches.push(ResolvedEntry {
+                item: LauncherItem {
+                    id: format!("instant:{}", fetched.answer.title),
+                    title: fetched.answer.title.clone(),
+                    subtitle: fetched.answer.source.to_owned(),
+                    aliases: Vec::new(),
+                    action: ItemAction::OpenUrl(fetched.answer.url.clone()),
+                },
+                matched_indices: Vec::new(),
+            });
+        }
+
         self.selected_index = 0;
         self.scroll_offset = 0;
         self.launcher_list_scroll.scroll_to_item(0, ScrollStrategy::Top);
@@ -716,6 +810,154 @@ impl CutyLauncher {
         self.action_menu_open = false;
         self.action_menu_index = 0;
         self.action_menu_confirm_delete = false;
+    }
+
+    fn on_launcher_query_changed(&mut self, cx: &mut Context<Self>) {
+        if self.input.is_empty() {
+            self.zen_expanded = false;
+        }
+        self.recompute_matches();
+        self.schedule_remote_lookups(cx);
+    }
+
+    pub(crate) fn is_zen_collapsed(&self) -> bool {
+        self.config.home_mode == HomeMode::Zen
+            && self.input.is_empty()
+            && self.pending_query_link.is_none()
+            && !self.zen_expanded
+    }
+
+    pub(crate) fn execute_zen_chip(&mut self, idx: usize, cx: &mut Context<Self>) {
+        match idx {
+            0 => self.open_notes_view(cx),
+            1 => {
+                self.input.clear();
+                self.selected_index = 0;
+                self.scroll_offset = 0;
+                self.clipboard_state.mark_selection_changed();
+                self.error_message = None;
+                self.transition_to_subview(ViewMode::Clipboard, cx);
+            }
+            2 => self.open_clock_view(ClockTab::Timer, cx),
+            3 => {
+                if let Some(hwnd) = self.hwnd {
+                    sync_backdrop(hwnd, 0);
+                    hide_window(hwnd);
+                }
+                std::thread::sleep(Duration::from_millis(60));
+                match capture_screen_to_clipboard() {
+                    Ok(_) => self.hide(cx),
+                    Err(err) => {
+                        if let Some(hwnd) = self.hwnd {
+                            show_window(hwnd);
+                            sync_backdrop(hwnd, self.config.backdrop.alpha());
+                        }
+                        self.error_message = Some(err);
+                        cx.notify();
+                    }
+                }
+            }
+            4 => self.start_color_pick(cx),
+            _ => {
+                self.selected_index = 0;
+                self.scroll_offset = 0;
+                self.settings_scroll.scroll_to_item(0);
+                self.error_message = None;
+                self.transition_to_subview(ViewMode::Settings, cx);
+            }
+        }
+    }
+
+    fn schedule_remote_lookups(&mut self, cx: &mut Context<Self>) {
+        let trimmed = self.input.text().trim().to_owned();
+        if let Some(source_text) = parse_translate_query(&trimmed) {
+            let key = source_text.to_owned();
+            self._instant_task = None;
+            self.instant_pending = None;
+
+            if self.translate_cache.contains_key(&key) {
+                self._translate_task = None;
+                self.translate_pending = None;
+                self.translate_error = None;
+                return;
+            }
+
+            self.translate_pending = Some(key.clone());
+            self.translate_error = None;
+            self._translate_task = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor()
+                    .timer(Duration::from_millis(350))
+                    .await;
+                let query = key.clone();
+                let res = cx
+                    .background_executor()
+                    .spawn(async move { translate_es_en(&query) })
+                    .await;
+                let _ = this.update(cx, |launcher, cx| {
+                    if launcher.translate_pending.as_deref() == Some(key.as_str()) {
+                        launcher.translate_pending = None;
+                        match res {
+                            Ok(tr) => {
+                                if launcher.translate_cache.len() >= 64 {
+                                    launcher.translate_cache.clear();
+                                }
+                                launcher.translate_cache.insert(key, tr);
+                                launcher.translate_error = None;
+                            }
+                            Err(err) => {
+                                launcher.translate_error = Some(err);
+                            }
+                        }
+                        launcher.recompute_matches();
+                        cx.notify();
+                    }
+                });
+            }));
+            return;
+        }
+
+        self._translate_task = None;
+        self.translate_pending = None;
+        self.translate_error = None;
+
+        if should_query_instant_answer(&trimmed) {
+            let key = trimmed.to_ascii_lowercase();
+            if self.instant_cache.contains_key(&key) {
+                self._instant_task = None;
+                self.instant_pending = None;
+                return;
+            }
+
+            self.instant_pending = Some(key.clone());
+            let query_owned = trimmed;
+            self._instant_task = Some(cx.spawn(async move |this, cx| {
+                cx.background_executor()
+                    .timer(Duration::from_millis(450))
+                    .await;
+                let res = cx
+                    .background_executor()
+                    .spawn(async move { fetch_instant_answer(&query_owned) })
+                    .await;
+                let _ = this.update(cx, |launcher, cx| {
+                    if launcher.instant_pending.as_deref() == Some(key.as_str()) {
+                        launcher.instant_pending = None;
+                        if launcher.instant_cache.len() >= 64 {
+                            launcher.instant_cache.clear();
+                        }
+                        launcher.instant_cache.insert(key, res);
+                        let prev_selected = launcher.selected_index;
+                        launcher.recompute_matches();
+                        if !launcher.matches.is_empty() {
+                            launcher.selected_index = prev_selected.min(launcher.matches.len() - 1);
+                        }
+                        cx.notify();
+                    }
+                });
+            }));
+        } else {
+            self._instant_task = None;
+            self.instant_pending = None;
+        }
     }
 
     pub(crate) fn selected_context_actions(&self) -> Vec<ContextAction> {
@@ -760,6 +1002,7 @@ impl CutyLauncher {
             actions.push(ContextAction::OpenLocation);
         }
         actions.push(ContextAction::CopyPath);
+        actions.push(ContextAction::HideApp);
         actions
     }
 
@@ -800,6 +1043,16 @@ impl CutyLauncher {
             return;
         }
 
+        if action == ContextAction::HideApp {
+            if !self.config.hidden_apps.iter().any(|id| id == &entry.item.id) {
+                self.config.hidden_apps.push(entry.item.id.clone());
+                save_config(&self.config);
+            }
+            self.recompute_matches();
+            cx.notify();
+            return;
+        }
+
         let target = match &entry.item.action {
             ItemAction::Launch(t)
             | ItemAction::OpenUrl(t)
@@ -828,7 +1081,10 @@ impl CutyLauncher {
                 copy_to_clipboard(&path_text)
             }
             ContextAction::CopyUrl => copy_to_clipboard(&target),
-            ContextAction::Open | ContextAction::EditQuicklink | ContextAction::DeleteQuicklink => {
+            ContextAction::Open
+            | ContextAction::EditQuicklink
+            | ContextAction::DeleteQuicklink
+            | ContextAction::HideApp => {
                 unreachable!()
             }
         };
@@ -1119,11 +1375,7 @@ impl CutyLauncher {
                 self.input.clear();
                 self.selected_index = 0;
                 self.scroll_offset = 0;
-                self.clipboard_clear_confirm = false;
-                self.clipboard_wheel_accumulator = 0.0;
-                self.clipboard_detail_scroll.scroll_to_item(0);
-                self.clipboard_selection_revision =
-                    self.clipboard_selection_revision.wrapping_add(1);
+                self.clipboard_state.mark_selection_changed();
                 self.error_message = None;
                 self.transition_to_subview(ViewMode::Clipboard, cx);
             }
@@ -1361,7 +1613,7 @@ impl CutyLauncher {
                         let _ = copy_to_clipboard(&selected);
                         if self.input.backspace() {
                             self.search_history.reset_cursor();
-                            self.recompute_matches();
+                            self.on_launcher_query_changed(cx);
                         }
                         cx.notify();
                     }
@@ -1376,7 +1628,7 @@ impl CutyLauncher {
                             .collect();
                         if self.input.insert_str(&clean) {
                             self.search_history.reset_cursor();
-                            self.recompute_matches();
+                            self.on_launcher_query_changed(cx);
                             cx.notify();
                         }
                     }
@@ -1385,7 +1637,7 @@ impl CutyLauncher {
                 "backspace" => {
                     if self.input.backspace_word() {
                         self.search_history.reset_cursor();
-                        self.recompute_matches();
+                        self.on_launcher_query_changed(cx);
                         cx.notify();
                     }
                     return;
@@ -1410,23 +1662,35 @@ impl CutyLauncher {
             "backspace" => {
                 if self.input.backspace() {
                     self.search_history.reset_cursor();
-                    self.recompute_matches();
+                    self.on_launcher_query_changed(cx);
                 }
             }
             "delete" => {
                 if self.input.delete() {
                     self.search_history.reset_cursor();
-                    self.recompute_matches();
+                    self.on_launcher_query_changed(cx);
                 }
             }
-            "left" => self.input.move_left(mods.shift),
-            "right" => self.input.move_right(mods.shift),
+            "left" => {
+                if self.is_zen_collapsed() {
+                    self.zen_chip_index = (self.zen_chip_index + 5) % 6;
+                } else {
+                    self.input.move_left(mods.shift);
+                }
+            }
+            "right" => {
+                if self.is_zen_collapsed() {
+                    self.zen_chip_index = (self.zen_chip_index + 1) % 6;
+                } else {
+                    self.input.move_right(mods.shift);
+                }
+            }
             "home" => self.input.move_home(mods.shift),
             "end" => self.input.move_end(mods.shift),
             "space" if !mods.control && !mods.alt && !mods.platform => {
                 if self.input.insert_str(" ") {
                     self.search_history.reset_cursor();
-                    self.recompute_matches();
+                    self.on_launcher_query_changed(cx);
                 }
             }
             "up" => {
@@ -1435,7 +1699,7 @@ impl CutyLauncher {
                 {
                     if let Some(recalled) = self.search_history.step_up().map(str::to_owned) {
                         self.input.set_text(recalled);
-                        self.recompute_matches();
+                        self.on_launcher_query_changed(cx);
                     }
                 } else {
                     self.suppress_row_hover = true;
@@ -1453,7 +1717,11 @@ impl CutyLauncher {
                 }
             }
             "down" => {
-                if self.search_history.cursor.is_some() {
+                if self.is_zen_collapsed() {
+                    self.zen_expanded = true;
+                    self.selected_index = 0;
+                    self.scroll_offset = 0;
+                } else if self.search_history.cursor.is_some() {
                     match self
                         .search_history
                         .step_down()
@@ -1461,11 +1729,11 @@ impl CutyLauncher {
                     {
                         Some(Some(recalled)) => {
                             self.input.set_text(recalled);
-                            self.recompute_matches();
+                            self.on_launcher_query_changed(cx);
                         }
                         Some(None) => {
                             self.input.clear();
-                            self.recompute_matches();
+                            self.on_launcher_query_changed(cx);
                         }
                         None => {}
                     }
@@ -1485,6 +1753,10 @@ impl CutyLauncher {
                 }
             }
             "enter" | "return" => {
+                if self.is_zen_collapsed() {
+                    self.execute_zen_chip(self.zen_chip_index, cx);
+                    return;
+                }
                 self.execute_index(self.selected_index, cx);
                 return;
             }
@@ -1494,11 +1766,10 @@ impl CutyLauncher {
                     && !mods.platform
                     && let Some(ch) = &event.keystroke.key_char
                     && !ch.chars().any(char::is_control)
+                    && self.input.insert_str(ch)
                 {
-                    if self.input.insert_str(ch) {
-                        self.search_history.reset_cursor();
-                        self.recompute_matches();
-                    }
+                    self.search_history.reset_cursor();
+                    self.on_launcher_query_changed(cx);
                 }
             }
         }
@@ -1560,7 +1831,39 @@ impl Render for CutyLauncher {
                     .size_full()
                     .child(content),
             )
+            .with_animation(
+                ("launcher-open", self.show_revision),
+                Animation::new(Duration::from_millis(110))
+                    .with_easing(crate::components::ease_out_cubic),
+                |el, delta| el.opacity(0.85 + delta * 0.15),
+            )
     }
+}
+
+fn capture_clipboard_into(history: &mut cuty_core::clipboard::ClipboardHistory) -> bool {
+    let Some(captured) = read_clipboard_content() else {
+        return false;
+    };
+    let (changed, evicted) = match captured {
+        ClipboardCapture::Text(text) => history.push_text(text),
+        ClipboardCapture::Image {
+            width,
+            height,
+            rgba,
+            hash,
+        } => {
+            let Some((file_name, byte_len)) = save_clipboard_image(hash, width, height, &rgba)
+            else {
+                return false;
+            };
+            history.push_image(file_name, width, height, byte_len)
+        }
+    };
+    if changed {
+        save_clipboard_history(history);
+        delete_clipboard_images(&evicted);
+    }
+    changed
 }
 
 fn merge_quicklinks(items: &mut Vec<LauncherItem>, quicklinks: &[Quicklink]) {
@@ -1681,5 +1984,42 @@ mod tests {
         assert_eq!(history.step_up(), Some("query-29"));
         history.reset_cursor();
         assert_eq!(history.cursor, None);
+    }
+
+    #[test]
+    fn theme_palettes_provide_distinct_accents_and_semantic_colors() {
+        use crate::theme::ThemePalette;
+        use cuty_core::ThemePreset;
+
+        let accents: std::collections::HashSet<u32> = ThemePreset::ALL
+            .iter()
+            .map(|&preset| {
+                let p = ThemePalette::from_preset(preset);
+                assert_ne!(p.text_primary, p.surface);
+                assert_ne!(p.success, p.danger);
+                p.accent
+            })
+            .collect();
+        assert_eq!(accents.len(), ThemePreset::ALL.len());
+    }
+
+    #[test]
+    fn clipboard_view_state_resets_transient_flags() {
+        use crate::views::clipboard::ClipboardViewState;
+        use cuty_core::clipboard::ClipboardHistory;
+
+        let mut state = ClipboardViewState::new(ClipboardHistory::default());
+        state.clear_confirm = true;
+        state.wheel_accumulator = 2.5;
+        state.mark_selection_changed();
+        assert!(!state.clear_confirm);
+        assert_eq!(state.wheel_accumulator, 0.0);
+        assert_eq!(state.selection_revision, 1);
+
+        state.clear_confirm = true;
+        state.wheel_accumulator = -1.25;
+        state.reset_transient();
+        assert!(!state.clear_confirm);
+        assert_eq!(state.wheel_accumulator, 0.0);
     }
 }

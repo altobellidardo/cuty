@@ -11,7 +11,10 @@ use cuty_platform::{
 use gpui::prelude::FluentBuilder;
 use gpui::*;
 
-use crate::components::{back_chevron, ease_out_cubic, keycap, render_windowed_text_input};
+use crate::components::{
+    back_chevron, ease_out_cubic, keycap, render_windowed_text_input, subview_footer_bar,
+    subview_header_bar, subview_shell,
+};
 use crate::icons::{IconName, render_inline_icon, render_vector_badge};
 use crate::theme::*;
 use crate::{CutyLauncher, PendingQueryLink, ViewMode};
@@ -360,11 +363,17 @@ impl CutyLauncher {
                     self.quicklink_form.focused = QuicklinkField::Target;
                     cx.notify();
                 }
+                "backspace" if !mods.control && !mods.alt && !mods.platform => {
+                    self.exit_quicklink_form(cx);
+                }
                 _ => {}
             },
             QuicklinkField::Save => match key {
                 "enter" | "return" | "space" => {
                     self.save_quicklink_form(cx);
+                }
+                "backspace" if !mods.control && !mods.alt && !mods.platform => {
+                    self.exit_quicklink_form(cx);
                 }
                 _ => {}
             },
@@ -558,13 +567,15 @@ impl CutyLauncher {
         };
 
         let target_box = render_text_field(
-            "ql-target-input",
             &form.target,
-            target_placeholder,
-            form.focused == QuicklinkField::Target,
-            self.cursor_visible,
-            target_max_chars,
-            p,
+            TextFieldOpts {
+                id: "ql-target-input",
+                placeholder: target_placeholder,
+                is_focused: form.focused == QuicklinkField::Target,
+                cursor_visible: self.cursor_visible,
+                max_visible_chars: target_max_chars,
+                palette: p,
+            },
             cx.listener(|this, _, _, cx| {
                 this.quicklink_form.focused = QuicklinkField::Target;
                 this.cursor_visible = true;
@@ -606,13 +617,15 @@ impl CutyLauncher {
         };
 
         let name_box = render_text_field(
-            "ql-name-input",
             &form.name,
-            name_placeholder,
-            form.focused == QuicklinkField::Name,
-            self.cursor_visible,
-            field_max_chars,
-            p,
+            TextFieldOpts {
+                id: "ql-name-input",
+                placeholder: name_placeholder,
+                is_focused: form.focused == QuicklinkField::Name,
+                cursor_visible: self.cursor_visible,
+                max_visible_chars: field_max_chars,
+                palette: p,
+            },
             cx.listener(|this, _, _, cx| {
                 this.quicklink_form.focused = QuicklinkField::Name;
                 this.cursor_visible = true;
@@ -621,13 +634,15 @@ impl CutyLauncher {
         );
 
         let aliases_box = render_text_field(
-            "ql-aliases-input",
             &form.aliases,
-            "Optional, comma-separated · e.g. proj, code, dev",
-            form.focused == QuicklinkField::Aliases,
-            self.cursor_visible,
-            field_max_chars,
-            p,
+            TextFieldOpts {
+                id: "ql-aliases-input",
+                placeholder: "Optional, comma-separated · e.g. proj, code, dev",
+                is_focused: form.focused == QuicklinkField::Aliases,
+                cursor_visible: self.cursor_visible,
+                max_visible_chars: field_max_chars,
+                palette: p,
+            },
             cx.listener(|this, _, _, cx| {
                 this.quicklink_form.focused = QuicklinkField::Aliases;
                 this.cursor_visible = true;
@@ -650,26 +665,9 @@ impl CutyLauncher {
                 .child(text)
         };
 
-        div()
-            .flex()
-            .flex_col()
-            .size_full()
-            .bg(glass(p.surface, self.config.capsule_alpha()))
-            .border_1()
-            .border_color(rgba(0xffffff30))
-            .rounded(px(INNER_RADIUS))
-            .p(px(OUTER_PADDING))
-            .gap(px(SECTION_GAP))
+        subview_shell(self.config.capsule_alpha(), p)
             .child(
-                div()
-                    .flex()
-                    .flex_shrink_0()
-                    .h(px(HEADER_HEIGHT))
-                    .items_center()
-                    .justify_between()
-                    .px_4()
-                    .border_b_1()
-                    .border_color(rgba(0xffffff14))
+                subview_header_bar(p)
                     .child(
                         div()
                             .flex()
@@ -790,7 +788,7 @@ impl CutyLauncher {
                                     .border_1()
                                     .border_color(rgb(p.subtle_border))
                                     .text_xs()
-                                    .text_color(rgb(0xd4d4d8))
+                                    .text_color(rgb(p.keycap_text))
                                     .child("Cancel"),
                             )
                             .child(
@@ -810,7 +808,7 @@ impl CutyLauncher {
                                     } else {
                                         rgb(p.active_row_bg)
                                     })
-                                    .hover(move |s| s.bg(rgb(p.accent)).text_color(rgb(0x09090b)))
+                                    .hover(move |s| s.bg(rgb(p.accent)).text_color(rgb(p.accent_fg)))
                                     .border_2()
                                     .border_color(if save_focused {
                                         rgb(p.accent)
@@ -820,29 +818,20 @@ impl CutyLauncher {
                                     .text_xs()
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(if save_focused {
-                                        rgb(0x09090b)
+                                        rgb(p.accent_fg)
                                     } else {
-                                        rgb(0xf4f4f5)
+                                        rgb(p.text_primary)
                                     })
                                     .child(save_label),
                             ),
                     ),
             )
             .child(
-                div()
-                    .flex()
-                    .flex_shrink_0()
-                    .h(px(FOOTER_HEIGHT))
-                    .items_center()
-                    .justify_between()
-                    .pt_2()
-                    .border_t_1()
-                    .border_color(rgb(p.elevated))
-                    .text_xs()
+                subview_footer_bar(p)
                     .text_color(if self.error_message.is_some() {
-                        rgb(0xf87171)
+                        rgb(p.danger)
                     } else {
-                        rgb(0xa1a1aa)
+                        rgb(p.text_secondary)
                     })
                     .child(self.error_message.clone().unwrap_or_else(|| {
                         "Aliases match in search without cluttering the list".to_owned()
@@ -1011,6 +1000,20 @@ impl CutyLauncher {
             }
             "delete" if self.quicklink_manager.filter.is_empty() => {
                 self.trigger_manager_delete(cx);
+                return;
+            }
+            "backspace"
+                if self.quicklink_manager.filter.is_empty()
+                    && !mods.control
+                    && !mods.alt
+                    && !mods.platform =>
+            {
+                self.quicklink_manager.confirm_delete_id = None;
+                self.view_mode = ViewMode::Launcher;
+                self.input.clear();
+                self.recompute_matches();
+                self.start_blink_task(cx);
+                cx.notify();
                 return;
             }
             "enter" | "return" => {
@@ -1201,7 +1204,7 @@ impl CutyLauncher {
                                         .flex_shrink_0()
                                         .text_sm()
                                         .font_weight(FontWeight::MEDIUM)
-                                        .text_color(rgb(0xf4f4f5))
+                                        .text_color(rgb(p.text_primary))
                                         .child(ql.name.clone()),
                                 )
                                 .child(
@@ -1211,9 +1214,9 @@ impl CutyLauncher {
                                         .overflow_hidden()
                                         .text_xs()
                                         .text_color(if is_selected {
-                                            rgb(0xd4d4d8)
+                                            rgb(p.text_secondary)
                                         } else {
-                                            rgb(0xa1a1aa)
+                                            rgb(p.text_muted)
                                         })
                                         .child(alias_preview),
                                 ),
@@ -1275,7 +1278,7 @@ impl CutyLauncher {
                                         .bg(rgb(p.elevated))
                                         .hover(move |s| s.bg(rgb(p.active_row_bg)))
                                         .text_xs()
-                                        .text_color(rgb(0xe4e4e7))
+                                        .text_color(rgb(p.text_primary))
                                         .child("Edit"),
                                 )
                                 .child(
@@ -1336,27 +1339,10 @@ impl CutyLauncher {
             (count_label, 0xa1a1aa)
         };
 
-        div()
-            .flex()
-            .flex_col()
-            .size_full()
-            .bg(glass(p.surface, self.config.capsule_alpha()))
-            .border_1()
-            .border_color(rgba(0xffffff30))
-            .rounded(px(INNER_RADIUS))
-            .p(px(OUTER_PADDING))
-            .gap(px(SECTION_GAP))
+        subview_shell(self.config.capsule_alpha(), p)
             .child(
-                div()
-                    .flex()
-                    .flex_shrink_0()
-                    .h(px(HEADER_HEIGHT))
-                    .items_center()
-                    .justify_between()
+                subview_header_bar(p)
                     .gap_3()
-                    .px_4()
-                    .border_b_1()
-                    .border_color(rgba(0xffffff14))
                     .child(back_chevron("ql-mgr-back-btn", p).on_click(cx.listener(
                         |this, _, _, cx| {
                             this.view_mode = ViewMode::Launcher;
@@ -1384,22 +1370,13 @@ impl CutyLauncher {
                             .hover(|s| s.opacity(0.9))
                             .text_xs()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(0x09090b))
+                            .text_color(rgb(p.accent_fg))
                             .child("+ New"),
                     ),
             )
             .child(list_content)
             .child(
-                div()
-                    .flex()
-                    .flex_shrink_0()
-                    .h(px(FOOTER_HEIGHT))
-                    .items_center()
-                    .justify_between()
-                    .pt_2()
-                    .border_t_1()
-                    .border_color(rgb(p.elevated))
-                    .text_xs()
+                subview_footer_bar(p)
                     .text_color(rgb(footer_status.1))
                     .child(
                         div()
@@ -1518,16 +1495,28 @@ pub(crate) fn apply_text_input_key(
     }
 }
 
-fn render_text_field(
+struct TextFieldOpts {
     id: &'static str,
-    input: &TextInput,
     placeholder: &'static str,
     is_focused: bool,
     cursor_visible: bool,
     max_visible_chars: usize,
-    p: ThemePalette,
+    palette: ThemePalette,
+}
+
+fn render_text_field(
+    input: &TextInput,
+    opts: TextFieldOpts,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
+    let TextFieldOpts {
+        id,
+        placeholder,
+        is_focused,
+        cursor_visible,
+        max_visible_chars,
+        palette: p,
+    } = opts;
     let base = div()
         .id(id)
         .cursor_text()

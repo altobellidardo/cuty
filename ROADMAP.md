@@ -28,8 +28,8 @@ Windows-first desktop launcher built 100% in Rust with `gpui` and Hexagonal Arch
 - [x] **Simple Markdown Notes**: Split-view keyboard-first scratchpad (`Notes` / `notas`) auto-focused in the editor, optional title, soft-wrapped multiline editing, auto-save to `%APPDATA%\cuty\notes\*.md`, zero-friction quick capture (`note <text>` / `nota <text>`), Pin (`Ctrl+P`), Copy (`Ctrl+⇧C`), and inline Delete (`Ctrl+D`).
 - [x] **Customizable Quicklinks (Folders & Dynamic `{query}` Links)**: In-app `Create Quicklink` & `Manage Quicklinks` views, native Windows folder picker (`IFileOpenDialog`), invisible comma-separated aliases, background-cached PNG favicons, **`{query}` dynamic search** (one-line `yt lofi` + inline `[YouTube]` argument mode with home fallback), and `Tab` actions (`Open`, `Open in Terminal`, `Edit`, `Copy Path/URL`, `Delete`).
 - [ ] **Calendar & Natural Date Lookup**: Inline date intelligence & mini-calendar view (`10 dic`, `hoy`, `este jueves`, `próximo viernes`, `cuántos días faltan para...`, `25/12/2026 + 30d`) showing weekday, relative offset, days remaining/elapsed, and quick copy.
-- [ ] **Quick Translator**: Inline fast text translation (`tr <text>` / `en->es <text>`) with instant copy.
-- [ ] **Quick Search / Instant Answer Card**: Searching a topic/person (e.g., `messi` + `Enter`) fetches a concise summary card with key facts and thumbnail photo (via Wikipedia Summary / DuckDuckGo Instant Answer over native `winhttp.dll`) plus a shortcut to open the full page in the browser.
+- [x] **Quick Translator**: Inline fast text translation (`tr <text>`) with automatic ES ↔ EN detection, 350ms debounce, and instant copy.
+- [x] **Quick Search / Instant Answer Card**: Searching a topic/person (3+ chars, 450ms debounce) fetches a concise summary card (DuckDuckGo Instant Answer / Wikipedia Summary over native `winhttp.dll`) above local results with `Enter` to open in the browser.
 - [ ] **Ask Gemini (Policy-Compliant)**: Fast inline Q&A supporting two official backends — (1) local official Google **Gemini CLI** (`gemini -p "<prompt>" --output-format json`, works with your Google AI Pro/Ultra subscription login without scraping or touching OAuth tokens) or (2) official Gemini REST API (`generativelanguage.googleapis.com`, BYOK via `GEMINI_API_KEY`).
 
 ### Phase 3 — System, Visual & Polish
@@ -42,11 +42,13 @@ Windows-first desktop launcher built 100% in Rust with `gpui` and Hexagonal Arch
 - [x] **Timer & Stopwatch**: Quick natural-language countdowns (`timer 5m coffee`), presets, `+1m` adjustment, looping Windows alarm chime, and stopwatch with fastest/slowest lap splits.
 - [x] **Embedded Vector Icon System**: 20 Lucide-style monochrome SVG icons served via in-memory GPUI `AssetSource`, dynamically tinted to the active theme.
 - [x] **Performance & Memory Hardening**: Async Start Menu discovery, post-background `trim_process_memory()` (`~4.9 MB` idle RAM), zero-alias display cloning in search, cached soft-wrap lines in Notes, and `6.67 MB` fat-LTO release binary.
-- [ ] **Hide Apps from Launcher**: Hide unwanted apps from search results (`Ctrl+Shift+H` or `Tab` action, persisted in `config.toml`) without deleting Start Menu shortcuts.
+- [x] **Hide Apps from Launcher**: Hide unwanted apps from search results (`Tab` action, persisted in `config.toml`, with `Unhide` in Settings) without deleting Start Menu shortcuts.
 - [ ] **Microsoft Store (UWP) Apps**: Discover and launch packaged Microsoft Store apps (`shell:AppsFolder`) alongside `.lnk` Start Menu shortcuts.
-- [ ] **Light Theme Preset**: Add a light appearance preset (e.g., `Paper` / `Daylight`) alongside the existing dark themes (`Obsidian`, `Midnight`, `Nord`, `Rose`).
+- [x] **Light Theme Preset**: Replaced `Rose` with the `Paper` light appearance preset alongside `Obsidian`, `Midnight`, and `Nord`.
+- [ ] **Custom Theme**: Allow user-defined theme palettes (`surface`, `accent`, `text`, borders) in `config.toml` or via an in-app theme editor.
 
 ### Phase 4 — Extensibility, Dev Workflows & AI Agents
+- [ ] **Widgets (Home Mini-Cards)**: Quick summary mini-cards on the empty Home view (USD rates, live system stats, active timer, and pinned notes).
 - [ ] **Recent IDE Projects & Git Branch Badges**: Auto-discover recent Antigravity / VS Code / Cursor projects from `state.vscdb`, display live `.git/HEAD` branch badges on project folders, and add `Open in Antigravity / VS Code` to Folder `Tab` actions.
 - [ ] **Localhost Portal (`local`)**: Detect active local dev servers (`localhost:<port>`) with process name & PID — `Enter` to open in browser, `Tab` to copy URL or terminate the process.
 - [ ] **#15 Plugin / Extension System**: Extensible command contract for external plugins (CLI/JSON or sandboxed WASM).

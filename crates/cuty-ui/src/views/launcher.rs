@@ -1,16 +1,20 @@
 use std::ops::Range;
 use std::time::Duration;
 
-use cuty_core::{ItemAction, ResolvedEntry, link_subtitle};
-use cuty_platform::BluetoothState;
+use cuty_core::{
+    ItemAction, ResolvedEntry, link_subtitle,
+    translate::{detect_es_en_pair, parse_translate_query},
+};
+use cuty_platform::{BluetoothState, instant::FetchedInstantAnswer};
 use gpui::prelude::FluentBuilder;
 use gpui::*;
 use gpui_scroll::{ScrollableExt, ScrollbarLayout};
 
 use crate::components::{
     caret, ease_out_cubic, enter_action_label, keycap, render_highlighted_title, render_row_icon,
+    status_pill,
 };
-use crate::icons::{IconName, render_vector_badge};
+use crate::icons::{IconName, render_inline_icon, render_vector_badge};
 use crate::theme::*;
 use crate::{ContextAction, CutyLauncher};
 
@@ -55,7 +59,7 @@ impl CutyLauncher {
         let subtitle_el: AnyElement = if item.action == ItemAction::ToggleBluetooth {
             let (label, dot_color, bg_color, border_color, text_color) =
                 if self.bt_busy && self.bt_state.is_none() {
-                    ("Checking...", 0x71717a, p.elevated, p.subtle_border, 0xa1a1aa)
+                    ("Checking...", p.text_muted, p.elevated, p.subtle_border, p.text_secondary)
                 } else if self.bt_busy {
                     (
                         if self.bt_state == Some(BluetoothState::On) {
@@ -71,37 +75,19 @@ impl CutyLauncher {
                 } else {
                     match self.bt_state {
                         Some(BluetoothState::On) => {
-                            ("ON", 0x34d399, p.active_row_bg, p.active_row_border, 0x34d399)
+                            ("ON", p.success, p.active_row_bg, p.active_row_border, p.success)
                         }
                         Some(BluetoothState::Off) => {
-                            ("OFF", 0x71717a, p.elevated, p.subtle_border, 0xa1a1aa)
+                            ("OFF", p.text_muted, p.elevated, p.subtle_border, p.text_secondary)
                         }
                         Some(BluetoothState::Unavailable) => {
-                            ("Unavailable", 0x52525b, p.elevated, p.subtle_border, 0x71717a)
+                            ("Unavailable", 0x52525b, p.elevated, p.subtle_border, p.text_muted)
                         }
-                        None => ("System", 0x71717a, p.elevated, p.subtle_border, 0x71717a),
+                        None => ("System", p.text_muted, p.elevated, p.subtle_border, p.text_muted),
                     }
                 };
 
-            div()
-                .flex()
-                .items_center()
-                .gap_1p5()
-                .px_2()
-                .py_0p5()
-                .rounded_full()
-                .bg(rgb(bg_color))
-                .border_1()
-                .border_color(rgb(border_color))
-                .child(div().size(px(6.0)).rounded_full().bg(rgb(dot_color)))
-                .child(
-                    div()
-                        .text_xs()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(text_color))
-                        .child(label),
-                )
-                .into_any_element()
+            status_pill(label, dot_color, bg_color, border_color, text_color).into_any_element()
         } else if item.action == ItemAction::ToggleMute {
             let (label, dot_color, bg_color, border_color, text_color): (
                 String,
@@ -112,63 +98,45 @@ impl CutyLauncher {
             ) = if self.audio_busy && self.audio_state.is_none() {
                 (
                     "Checking...".to_owned(),
-                    0x71717a,
+                    p.text_muted,
                     p.elevated,
                     p.subtle_border,
-                    0xa1a1aa,
+                    p.text_secondary,
                 )
             } else if let Some(state) = self.audio_state {
                 if state.muted {
                     (
                         "MUTED".to_owned(),
-                        0xf87171,
+                        p.danger,
                         p.elevated,
-                        0x7f1d1d,
-                        0xfca5a5,
+                        p.danger_border,
+                        p.danger_text,
                     )
                 } else {
                     (
                         format!("{}%", state.volume_percent),
-                        0x34d399,
+                        p.success,
                         p.active_row_bg,
                         p.active_row_border,
-                        0x34d399,
+                        p.success,
                     )
                 }
             } else {
                 (
                     "Audio".to_owned(),
-                    0x71717a,
+                    p.text_muted,
                     p.elevated,
                     p.subtle_border,
-                    0xa1a1aa,
+                    p.text_secondary,
                 )
             };
 
-            div()
-                .flex()
-                .items_center()
-                .gap_1p5()
-                .px_2()
-                .py_0p5()
-                .rounded_full()
-                .bg(rgb(bg_color))
-                .border_1()
-                .border_color(rgb(border_color))
-                .child(div().size(px(6.0)).rounded_full().bg(rgb(dot_color)))
-                .child(
-                    div()
-                        .text_xs()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(text_color))
-                        .child(label),
-                )
-                .into_any_element()
+            status_pill(label, dot_color, bg_color, border_color, text_color).into_any_element()
         } else {
             div()
                 .text_xs()
                 .text_color(if is_selected {
-                    rgb(0xa1a1aa)
+                    rgb(p.text_secondary)
                 } else {
                     rgb(0x63636e)
                 })
@@ -219,7 +187,7 @@ impl CutyLauncher {
             .rounded_lg()
             .border_1()
             .border_color(if is_selected {
-                rgba(0xffffff30)
+                rgba(p.selected_border)
             } else {
                 rgba(0x00000000)
             })
@@ -229,7 +197,7 @@ impl CutyLauncher {
                 rgba(0x00000000)
             })
             .when(!self.suppress_row_hover && !is_selected, |el| {
-                el.hover(|style| style.bg(rgba(0xffffff12)))
+                el.hover(move |style| style.bg(rgba(p.hover_overlay)))
             })
             .child(
                 div()
@@ -268,7 +236,7 @@ impl CutyLauncher {
                     .child(render_highlighted_title(
                         &item.title,
                         &entry.matched_indices,
-                        p.accent,
+                        p,
                     )),
             )
             .child(right_meta)
@@ -341,7 +309,7 @@ impl CutyLauncher {
                                         div()
                                             .text_xs()
                                             .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(rgb(0xe4e4e7))
+                                            .text_color(rgb(p.text_primary))
                                             .child(short_name.to_owned()),
                                     ),
                             )
@@ -357,7 +325,7 @@ impl CutyLauncher {
                             .overflow_hidden()
                             .text_xl()
                             .font_weight(FontWeight::BOLD)
-                            .text_color(rgb(0xf4f4f5))
+                            .text_color(rgb(p.text_primary))
                             .child(amount.clone()),
                     )
                     .child(
@@ -472,7 +440,7 @@ impl CutyLauncher {
                         div()
                             .text_xl()
                             .font_weight(FontWeight::MEDIUM)
-                            .text_color(rgb(0xe4e4e7))
+                            .text_color(rgb(p.text_primary))
                             .child(expression.to_owned()),
                     ),
             )
@@ -571,7 +539,7 @@ impl CutyLauncher {
                     overlay = overlay.child(
                         div()
                             .bg(rgba(p.selection_bg))
-                            .text_color(rgb(0xffffff))
+                            .text_color(rgb(p.text_primary))
                             .rounded_sm()
                             .child(nbsp(sel)),
                     );
@@ -586,18 +554,35 @@ impl CutyLauncher {
                     .min_w_0()
                     .overflow_hidden()
                     .items_center()
-                    .child(div().text_color(rgb(0xf4f4f5)).child(full_visual))
+                    .child(div().text_color(rgb(p.text_primary)).child(full_visual))
                     .child(overlay)
             };
 
             let calc_hero = self.matches.first().and_then(|entry| {
-                if entry.item.id.starts_with("calc:") {
-                    if let ItemAction::CopyToClipboard(val) = &entry.item.action {
-                        return Some((self.input.text().trim().to_owned(), val.clone()));
-                    }
+                if entry.item.id.starts_with("calc:")
+                    && let ItemAction::CopyToClipboard(val) = &entry.item.action
+                {
+                    return Some((self.input.text().trim().to_owned(), val.clone()));
                 }
                 None
             });
+
+            let translate_hero = parse_translate_query(self.input.text()).map(|src| {
+                let (from_lang, to_lang) = detect_es_en_pair(src);
+                let cached = self.translate_cache.get(src).cloned();
+                (src.to_owned(), from_lang, to_lang, cached)
+            });
+
+            let instant_hero: Option<FetchedInstantAnswer> = if self
+                .matches
+                .last()
+                .is_some_and(|e| e.item.id.starts_with("instant:"))
+            {
+                let key = self.input.text().trim().to_ascii_lowercase();
+                self.instant_cache.get(&key).and_then(|opt| opt.clone())
+            } else {
+                None
+            };
 
             let currency_cards: Option<Vec<(String, String, String)>> = if self.matches.len() >= 3
                 && self.matches[0].item.id.starts_with("fx:")
@@ -683,7 +668,7 @@ impl CutyLauncher {
                             .px_2p5()
                             .rounded_lg()
                             .border_1()
-                            .border_color(rgba(0xffffff30))
+                            .border_color(rgba(p.selected_border))
                             .bg(glass(p.active_row_bg, 0xB8))
                             .child(
                                 div()
@@ -706,7 +691,7 @@ impl CutyLauncher {
                                         div()
                                             .text_sm()
                                             .font_weight(FontWeight::MEDIUM)
-                                            .text_color(rgb(0xf4f4f5))
+                                            .text_color(rgb(p.text_primary))
                                             .child(preview_title),
                                     ),
                             )
@@ -740,13 +725,25 @@ impl CutyLauncher {
             } else if total_matches == 0 {
                 div()
                     .flex()
+                    .flex_col()
                     .h(px(list_h))
                     .flex_shrink_0()
                     .items_center()
                     .justify_center()
-                    .text_sm()
-                    .text_color(rgb(0x71717a))
-                    .child("No matching results")
+                    .gap_1()
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(rgb(p.text_secondary))
+                            .child("No matching results"),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(p.text_muted))
+                            .child("Try an app name, math expression, or command"),
+                    )
                     .into_any_element()
             } else if let Some(cards) = currency_cards {
                 let extra_count = visible_rows.saturating_sub(4).max(2);
@@ -774,6 +771,62 @@ impl CutyLauncher {
                     ))
                     .child(div().flex().flex_col().gap(px(ROW_GAP)).children(extra_rows))
                     .into_any_element()
+            } else if let Some((src, from_lang, to_lang, cached)) = translate_hero {
+                let extra_count = visible_rows.saturating_sub(3).max(2);
+                let extra_rows: Vec<_> = self
+                    .matches
+                    .iter()
+                    .enumerate()
+                    .skip(1)
+                    .take(extra_count)
+                    .map(|(idx, entry)| self.render_result_row(idx, entry, idx == selected_index, cx))
+                    .collect();
+
+                div()
+                    .flex()
+                    .flex_col()
+                    .h(px(list_h))
+                    .flex_shrink_0()
+                    .overflow_hidden()
+                    .gap(px(8.0))
+                    .child(self.render_translator_card(
+                        &src,
+                        from_lang,
+                        to_lang,
+                        cached.as_ref(),
+                        selected_index == 0,
+                        cx,
+                    ))
+                    .child(div().flex().flex_col().gap(px(ROW_GAP)).children(extra_rows))
+                    .into_any_element()
+            } else if let Some(fetched) = instant_hero {
+                let instant_idx = self.matches.len().saturating_sub(1);
+                let top_count = visible_rows.saturating_sub(4).max(1);
+                let top_rows: Vec<_> = self.matches[..instant_idx]
+                    .iter()
+                    .enumerate()
+                    .take(top_count)
+                    .map(|(idx, entry)| self.render_result_row(idx, entry, idx == selected_index, cx))
+                    .collect();
+
+                div()
+                    .flex()
+                    .flex_col()
+                    .h(px(list_h))
+                    .flex_shrink_0()
+                    .overflow_hidden()
+                    .justify_between()
+                    .gap(px(8.0))
+                    .when(!top_rows.is_empty(), |el| {
+                        el.child(div().flex().flex_col().gap(px(ROW_GAP)).children(top_rows))
+                    })
+                    .child(self.render_instant_answer_card(
+                        &fetched,
+                        instant_idx,
+                        selected_index == instant_idx,
+                        cx,
+                    ))
+                    .into_any_element()
             } else if let Some((expr, result)) = calc_hero {
                 let extra_count = visible_rows.saturating_sub(3).max(3);
                 let extra_rows: Vec<_> = self
@@ -794,6 +847,61 @@ impl CutyLauncher {
                     .gap(px(8.0))
                     .child(self.render_calculator_card(&expr, &result, selected_index == 0, cx))
                     .child(div().flex().flex_col().gap(px(ROW_GAP)).children(extra_rows))
+                    .into_any_element()
+            } else if !self.input.text().trim().is_empty()
+                && total_matches == 1
+                && self
+                    .matches
+                    .first()
+                    .is_some_and(|entry| entry.item.id.starts_with("web:"))
+            {
+                let only_row = self.render_result_row(0, &self.matches[0], selected_index == 0, cx);
+                div()
+                    .id("launcher-results-empty-wrap")
+                    .flex()
+                    .flex_col()
+                    .h(px(list_h))
+                    .flex_shrink_0()
+                    .overflow_hidden()
+                    .child(only_row)
+                    .child(
+                        div()
+                            .flex()
+                            .flex_1()
+                            .flex_col()
+                            .items_center()
+                            .justify_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .size(px(36.0))
+                                    .rounded_xl()
+                                    .bg(rgb(p.elevated))
+                                    .border_1()
+                                    .border_color(rgb(p.subtle_border))
+                                    .child(render_inline_icon(
+                                        IconName::Sparkles,
+                                        18.0,
+                                        p.text_muted,
+                                    )),
+                            )
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(rgb(p.text_secondary))
+                                    .child("No local matches"),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(rgb(p.text_muted))
+                                    .child("Press Enter to search Google"),
+                            ),
+                    )
                     .into_any_element()
             } else {
                 let list = uniform_list(
@@ -821,7 +929,6 @@ impl CutyLauncher {
                 .size_full()
                 .track_scroll(self.launcher_list_scroll.clone())
                 .vertical_scrollbar("launcher-results-sb", &self.launcher_list_scroll)
-                .size_full()
                 .scrollbar_w(5.0, 8.0)
                 .scrollbar_rounded(999.0)
                 .scrollbar_auto_hide(true)
@@ -846,6 +953,8 @@ impl CutyLauncher {
 
             let status_label = if let Some(ql) = &self.pending_query_link {
                 ql.name.clone()
+            } else if self.instant_pending.is_some() && total_matches > 0 {
+                format!("{}/{} · Looking up...", selected_index + 1, total_matches)
             } else if total_matches == 0 {
                 "0".to_owned()
             } else {
@@ -931,14 +1040,14 @@ impl CutyLauncher {
                     .bg(rgb(p.active_row_bg))
                     .border_1()
                     .border_color(if finished {
-                        rgb(0xf87171)
+                        rgb(p.danger)
                     } else {
                         rgb(p.active_row_border)
                     })
                     .text_xs()
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(if finished {
-                        rgb(0xf87171)
+                        rgb(p.danger)
                     } else {
                         rgb(p.accent)
                     })
@@ -950,14 +1059,14 @@ impl CutyLauncher {
                     .flex()
                     .items_center()
                     .text_xs()
-                    .text_color(rgb(0xf87171))
+                    .text_color(rgb(p.danger))
                     .child(err.clone()),
                 None => div()
                     .flex()
                     .items_center()
                     .justify_between()
                     .text_xs()
-                    .text_color(rgb(0x71717a))
+                    .text_color(rgb(p.text_muted))
                     .child(
                         div()
                             .flex()
@@ -967,10 +1076,10 @@ impl CutyLauncher {
                             .child(
                                 div()
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(rgb(0xa1a1aa))
+                                    .text_color(rgb(p.text_secondary))
                                     .child("cuty"),
                             )
-                            .child(div().text_color(rgb(0x52525b)).child("·"))
+                            .child(div().text_color(rgb(p.text_muted)).child("·"))
                             .child(status_label)
                             .children(clock_badge),
                     )
@@ -1020,7 +1129,7 @@ impl CutyLauncher {
                                 .rounded_lg()
                                 .bg(glass(p.surface, 0xF4))
                                 .border_1()
-                                .border_color(rgba(0xffffff38))
+                                .border_color(rgba(p.selected_border))
                                 .shadow(floating_shadows())
                                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                                 .child(
@@ -1032,7 +1141,7 @@ impl CutyLauncher {
                                         .px_2()
                                         .py_1()
                                         .border_b_1()
-                                        .border_color(rgba(0xffffff16))
+                                        .border_color(rgba(p.divider))
                                         .child(
                                             div()
                                                 .flex_1()
@@ -1040,14 +1149,14 @@ impl CutyLauncher {
                                                 .overflow_hidden()
                                                 .text_xs()
                                                 .font_weight(FontWeight::SEMIBOLD)
-                                                .text_color(rgb(0xe4e4e7))
+                                                .text_color(rgb(p.text_primary))
                                                 .child(selected_title),
                                         )
                                         .child(
                                             div()
                                                 .flex_shrink_0()
                                                 .text_xs()
-                                                .text_color(rgb(0x71717a))
+                                                .text_color(rgb(p.text_muted))
                                                 .child("Actions"),
                                         ),
                                 )
@@ -1107,7 +1216,7 @@ impl CutyLauncher {
                 .rounded_br(px(24.0))
                 .bg(glass(p.surface, self.config.capsule_alpha()))
                 .border_1()
-                .border_color(rgba(0xffffff38))
+                .border_color(rgba(p.selected_border))
                 .shadow(floating_shadows())
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
@@ -1180,7 +1289,7 @@ impl CutyLauncher {
                 .min_h_0()
                 .bg(glass(p.surface, self.config.sheet_alpha()))
                 .border_1()
-                .border_color(rgba(0xffffff30))
+                .border_color(rgba(p.selected_border))
                 .rounded_tl(px(INNER_RADIUS))
                 .rounded_tr(px(INNER_RADIUS))
                 .rounded_bl(px(INNER_RADIUS))
@@ -1205,7 +1314,7 @@ impl CutyLauncher {
                                 .items_center()
                                 .pt_2()
                                 .border_t_1()
-                                .border_color(rgba(0xffffff14))
+                                .border_color(rgba(p.divider))
                                 .child(div().w_full().child(footer)),
                         )
                         .map(|el| {
@@ -1247,6 +1356,197 @@ impl CutyLauncher {
                         el.into_any_element()
                     }
                 });
+
+            if self.is_zen_collapsed() {
+                const ZEN_CHIPS: [(&str, IconName); 6] = [
+                    ("Notes", IconName::Notes),
+                    ("Clipboard", IconName::Clipboard),
+                    ("Timer", IconName::Timer),
+                    ("Shot", IconName::Screenshot),
+                    ("Color", IconName::Pipette),
+                    ("Settings", IconName::Settings),
+                ];
+
+                let tiles = ZEN_CHIPS.into_iter().enumerate().map(|(idx, (label, icon))| {
+                    let is_active = idx == self.zen_chip_index;
+                    div()
+                        .id(("zen-chip", idx))
+                        .cursor_pointer()
+                        .flex()
+                        .flex_1()
+                        .flex_col()
+                        .items_center()
+                        .justify_center()
+                        .gap_2()
+                        .h(px(90.0))
+                        .rounded(px(14.0))
+                        .bg(if is_active {
+                            rgb(p.active_row_bg)
+                        } else {
+                            rgba(0x00000000)
+                        })
+                        .border_1()
+                        .border_color(if is_active {
+                            rgb(p.active_row_border)
+                        } else {
+                            rgb(p.subtle_border)
+                        })
+                        .hover(move |s| {
+                            if is_active {
+                                s
+                            } else {
+                                s.bg(rgba(p.hover_overlay))
+                            }
+                        })
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.execute_zen_chip(idx, cx);
+                        }))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .size(px(38.0))
+                                .rounded_xl()
+                                .bg(if is_active {
+                                    rgba((p.accent << 8) | 0x26)
+                                } else {
+                                    rgb(p.elevated)
+                                })
+                                .border_1()
+                                .border_color(if is_active {
+                                    rgb(p.active_row_border)
+                                } else {
+                                    rgb(p.subtle_border)
+                                })
+                                .child(render_inline_icon(
+                                    icon,
+                                    20.0,
+                                    if is_active {
+                                        p.accent
+                                    } else {
+                                        p.text_primary
+                                    },
+                                )),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_weight(if is_active {
+                                    FontWeight::SEMIBOLD
+                                } else {
+                                    FontWeight::MEDIUM
+                                })
+                                .text_color(if is_active {
+                                    rgb(p.accent)
+                                } else {
+                                    rgb(p.text_secondary)
+                                })
+                                .child(label),
+                        )
+                });
+
+                const ZEN_BLOCK_HEIGHT: f32 = 112.0;
+                let full_sheet_height = (INNER_BORDER + OUTER_PADDING) * 2.0
+                    + list_height(self.config.size)
+                    + SECTION_GAP
+                    + FOOTER_HEIGHT;
+
+                let zen_inner = div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .w_full()
+                    .children(tiles)
+                    .map(|el| {
+                        if is_merging || is_splitting {
+                            el.with_animation(
+                                ("zen-inner", anim_id.1 * 2 + usize::from(is_merging)),
+                                Animation::new(Duration::from_millis(BUBBLE_TRANSITION_MS)),
+                                move |el, delta| {
+                                    let alpha = if is_merging {
+                                        (1.0 - delta * 2.5).max(0.0)
+                                    } else {
+                                        ((delta - 0.55) / 0.45).clamp(0.0, 1.0)
+                                    };
+                                    el.opacity(alpha)
+                                },
+                            )
+                            .into_any_element()
+                        } else {
+                            el.into_any_element()
+                        }
+                    });
+
+                let zen_grid = div()
+                    .flex()
+                    .flex_col()
+                    .flex_shrink_0()
+                    .h(px(ZEN_BLOCK_HEIGHT))
+                    .p_2p5()
+                    .rounded_tl(px(OUTER_RADIUS))
+                    .rounded_tr(px(OUTER_RADIUS))
+                    .rounded_bl(px(OUTER_RADIUS))
+                    .rounded_br(px(OUTER_RADIUS))
+                    .bg(glass(p.surface, self.config.capsule_alpha()))
+                    .border_1()
+                    .border_color(rgba(p.selected_border))
+                    .shadow(floating_shadows())
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+                    .child(zen_inner)
+                    .map(|el| {
+                        if is_merging || is_splitting {
+                            el.with_animation(
+                                ("zen-edge", anim_id.1 * 2 + usize::from(is_merging)),
+                                Animation::new(Duration::from_millis(BUBBLE_TRANSITION_MS)),
+                                move |el, delta| {
+                                    let m = merge_inflate_progress(delta, is_merging);
+                                    let r = px((1.0 - m) * OUTER_RADIUS);
+                                    let h = ZEN_BLOCK_HEIGHT
+                                        + m * (full_sheet_height - ZEN_BLOCK_HEIGHT);
+                                    el.h(px(h))
+                                        .rounded_tl(r)
+                                        .rounded_tr(r)
+                                        .border_t(px(1.0 - m))
+                                },
+                            )
+                            .into_any_element()
+                        } else {
+                            el.with_animation(
+                                ("zen-bar-in", self.view_transition_revision),
+                                Animation::new(Duration::from_millis(120))
+                                    .with_easing(ease_out_cubic),
+                                |el, delta| el.opacity(0.6 + delta * 0.4),
+                            )
+                            .into_any_element()
+                        }
+                    });
+
+                return div()
+                    .flex()
+                    .flex_col()
+                    .size_full()
+                    .gap(px(DETACHED_GAP))
+                    .child(top_capsule)
+                    .child(zen_grid)
+                    .map(|el| {
+                        if is_merging || is_splitting {
+                            el.with_animation(
+                                anim_id,
+                                Animation::new(Duration::from_millis(BUBBLE_TRANSITION_MS)),
+                                move |el, delta| {
+                                    let j = merge_join_progress(delta, is_merging);
+                                    el.gap(px((1.0 - j) * DETACHED_GAP))
+                                },
+                            )
+                            .into_any_element()
+                        } else {
+                            el.into_any_element()
+                        }
+                    })
+                    .into_any_element();
+            }
 
             div()
                 .flex()
@@ -1377,11 +1677,11 @@ impl CutyLauncher {
                             .text_color(if is_confirm_delete {
                                 rgb(0xffffff)
                             } else if is_danger && is_selected {
-                                rgb(0xfca5a5)
+                                rgb(p.danger_text)
                             } else if is_selected {
-                                rgb(0xf4f4f5)
+                                rgb(p.text_primary)
                             } else {
-                                rgb(0xd4d4d8)
+                                rgb(p.keycap_text)
                             })
                             .child(label_text),
                     ),
@@ -1396,5 +1696,242 @@ impl CutyLauncher {
                     })
                     .child(if is_selected { "↵" } else { "" }),
             )
+    }
+
+    pub(crate) fn render_translator_card(
+        &self,
+        source: &str,
+        from_lang: &str,
+        to_lang: &str,
+        cached: Option<&cuty_core::translate::TranslationResult>,
+        is_selected: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let p = self.palette();
+        let dir_label = format!("{} -> {}", from_lang.to_uppercase(), to_lang.to_uppercase());
+        let (main_text, main_color, is_ready) = if let Some(tr) = cached {
+            (tr.translated.clone(), p.text_primary, true)
+        } else if let Some(err) = &self.translate_error {
+            (format!("Translation unavailable ({err})"), p.danger, false)
+        } else {
+            ("Translating...".to_owned(), p.text_muted, false)
+        };
+
+        div()
+            .id("translator-card")
+            .cursor_pointer()
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.execute_index(0, cx);
+            }))
+            .flex()
+            .flex_col()
+            .flex_shrink_0()
+            .h(px(CALC_CARD_HEIGHT))
+            .justify_between()
+            .px_4()
+            .py_3()
+            .rounded_xl()
+            .bg(if is_selected {
+                rgb(p.active_row_bg)
+            } else {
+                rgb(p.hover)
+            })
+            .hover(move |style| {
+                if is_selected {
+                    style
+                } else {
+                    style.bg(rgb(p.elevated))
+                }
+            })
+            .border_1()
+            .border_color(if is_selected {
+                rgb(p.accent)
+            } else {
+                rgb(p.subtle_border)
+            })
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .px_1p5()
+                                    .py_0p5()
+                                    .rounded_sm()
+                                    .bg(rgb(p.elevated))
+                                    .border_1()
+                                    .border_color(rgb(p.active_row_border))
+                                    .text_xs()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(p.accent))
+                                    .child(dir_label),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(rgb(p.text_muted))
+                                    .child(source.to_owned()),
+                            ),
+                    )
+                    .when(is_ready && is_selected, |el| {
+                        el.child(
+                            div()
+                                .px_1p5()
+                                .py_0p5()
+                                .rounded_sm()
+                                .bg(rgb(p.elevated))
+                                .border_1()
+                                .border_color(rgb(p.active_row_border))
+                                .text_xs()
+                                .text_color(rgb(p.accent))
+                                .child("↵ Copy"),
+                        )
+                    }),
+            )
+            .child(
+                div()
+                    .text_lg()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(main_color))
+                    .overflow_hidden()
+                    .child(main_text),
+            )
+            .with_animation(
+                ("translator-card-in", usize::from(is_ready)),
+                Animation::new(Duration::from_millis(130)).with_easing(ease_out_cubic),
+                |el, delta| el.opacity(0.6 + delta * 0.4),
+            )
+            .into_any_element()
+    }
+
+    pub(crate) fn render_instant_answer_card(
+        &self,
+        fetched: &FetchedInstantAnswer,
+        card_idx: usize,
+        is_selected: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let p = self.palette();
+        let ans = &fetched.answer;
+        div()
+            .id("instant-answer-card")
+            .cursor_pointer()
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.execute_index(card_idx, cx);
+            }))
+            .flex()
+            .flex_shrink_0()
+            .h(px(INSTANT_CARD_HEIGHT))
+            .items_center()
+            .justify_between()
+            .gap_4()
+            .px_4()
+            .py_3()
+            .rounded_xl()
+            .bg(if is_selected {
+                rgb(p.active_row_bg)
+            } else {
+                rgb(p.hover)
+            })
+            .hover(move |style| {
+                if is_selected {
+                    style
+                } else {
+                    style.bg(rgb(p.elevated))
+                }
+            })
+            .border_1()
+            .border_color(if is_selected {
+                rgb(p.accent)
+            } else {
+                rgb(p.subtle_border)
+            })
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .justify_between()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .min_w_0()
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .font_weight(FontWeight::BOLD)
+                                            .text_color(rgb(p.text_primary))
+                                            .child(ans.title.clone()),
+                                    )
+                                    .child(
+                                        div()
+                                            .px_1p5()
+                                            .py_0p5()
+                                            .rounded_sm()
+                                            .bg(rgb(p.elevated))
+                                            .border_1()
+                                            .border_color(rgb(p.subtle_border))
+                                            .text_xs()
+                                            .text_color(rgb(p.accent))
+                                            .child(ans.source),
+                                    ),
+                            )
+                            .when(is_selected, |el| {
+                                el.child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .px_1p5()
+                                        .py_0p5()
+                                        .rounded_sm()
+                                        .bg(rgb(p.elevated))
+                                        .border_1()
+                                        .border_color(rgb(p.active_row_border))
+                                        .text_xs()
+                                        .text_color(rgb(p.accent))
+                                        .child("↵ Open"),
+                                )
+                            }),
+                    )
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(rgb(p.text_secondary))
+                            .overflow_hidden()
+                            .line_height(px(19.0))
+                            .child(ans.summary.clone()),
+                    ),
+            )
+            .children(fetched.image_path.as_ref().map(|path| {
+                img(path.clone())
+                    .size(px(96.0))
+                    .rounded_lg()
+                    .object_fit(ObjectFit::Cover)
+                    .flex_shrink_0()
+            }))
+            .with_animation(
+                ("instant-card-in", ans.title.len() ^ ans.summary.len()),
+                Animation::new(Duration::from_millis(160)).with_easing(ease_out_cubic),
+                |el, delta| {
+                    el.opacity(0.5 + delta * 0.5)
+                        .mt(px((1.0 - delta) * 6.0))
+                },
+            )
+            .into_any_element()
     }
 }

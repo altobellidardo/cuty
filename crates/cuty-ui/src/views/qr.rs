@@ -3,7 +3,8 @@ use cuty_platform::{copy_to_clipboard, launch_target};
 use gpui::prelude::FluentBuilder;
 use gpui::*;
 
-use crate::components::{back_chevron, keycap};
+use crate::components::{back_chevron, keycap, subview_footer_bar, subview_header_bar, subview_shell};
+use crate::icons::{IconName, render_vector_badge};
 use crate::theme::*;
 use crate::{CutyLauncher, ViewMode};
 
@@ -34,11 +35,11 @@ impl CutyLauncher {
                 }
             }
             "enter" | "return" => {
-                if let Some(qr) = self.qr_results.get(self.selected_index).cloned() {
-                    if copy_to_clipboard(&qr.content).is_ok() {
-                        self.hide(cx);
-                        return;
-                    }
+                if let Some(qr) = self.qr_results.get(self.selected_index).cloned()
+                    && copy_to_clipboard(&qr.content).is_ok()
+                {
+                    self.hide(cx);
+                    return;
                 }
             }
             _ => {}
@@ -66,18 +67,39 @@ impl CutyLauncher {
                 .flex_shrink_0()
                 .items_center()
                 .justify_center()
-                .gap_2()
+                .gap_2p5()
+                .child(render_vector_badge(IconName::QrCode, p))
                 .child(
                     div()
                         .text_sm()
-                        .text_color(rgb(0xa1a1aa))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(rgb(p.text_secondary))
                         .child("No QR codes detected on screen"),
                 )
                 .child(
                     div()
                         .text_xs()
-                        .text_color(rgb(0x71717a))
-                        .child("Make sure a QR code is clearly visible and click Scan again"),
+                        .text_color(rgb(p.text_muted))
+                        .child("Make sure a QR code is clearly visible and try again"),
+                )
+                .child(
+                    div()
+                        .id("qr-empty-scan-btn")
+                        .cursor_pointer()
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.start_qr_scan(cx);
+                        }))
+                        .mt_1()
+                        .px_3()
+                        .py_1()
+                        .rounded_md()
+                        .bg(rgb(p.active_row_bg))
+                        .border_1()
+                        .border_color(rgb(p.active_row_border))
+                        .text_xs()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(p.accent))
+                        .child("Scan again"),
                 )
         } else {
             let rows: Vec<_> = self.qr_results[qr_offset..qr_end]
@@ -149,7 +171,7 @@ impl CutyLauncher {
                                             div()
                                                 .overflow_hidden()
                                                 .text_sm()
-                                                .text_color(rgb(0xf4f4f5))
+                                                .text_color(rgb(p.text_primary))
                                                 .child(ClipboardHistory::preview(&qr.content)),
                                         )
                                         .child(
@@ -208,26 +230,9 @@ impl CutyLauncher {
                 .children(rows)
         };
 
-        div()
-            .flex()
-            .flex_col()
-            .size_full()
-            .bg(glass(p.surface, self.config.capsule_alpha()))
-            .border_1()
-            .border_color(rgba(0xffffff30))
-            .rounded(px(INNER_RADIUS))
-            .p(px(OUTER_PADDING))
-            .gap(px(SECTION_GAP))
+        subview_shell(self.config.capsule_alpha(), p)
             .child(
-                div()
-                    .flex()
-                    .flex_shrink_0()
-                    .h(px(HEADER_HEIGHT))
-                    .items_center()
-                    .justify_between()
-                    .px_4()
-                    .border_b_1()
-                    .border_color(rgba(0xffffff14))
+                subview_header_bar(p)
                     .child(
                         div()
                             .flex()
@@ -245,7 +250,7 @@ impl CutyLauncher {
                                 div()
                                     .text_sm()
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(rgb(0xf4f4f5))
+                                    .text_color(rgb(p.text_primary))
                                     .child("Screen QR Code Reader"),
                             ),
                     )
@@ -269,17 +274,8 @@ impl CutyLauncher {
             )
             .child(body)
             .child(
-                div()
-                    .flex()
-                    .flex_shrink_0()
-                    .h(px(FOOTER_HEIGHT))
-                    .items_center()
-                    .justify_between()
-                    .pt_2()
-                    .border_t_1()
-                    .border_color(rgb(p.elevated))
-                    .text_xs()
-                    .text_color(rgb(0x71717a))
+                subview_footer_bar(p)
+                    .text_color(rgb(p.text_muted))
                     .child(format!("{} QR code(s) found", self.qr_results.len()))
                     .child(
                         div()

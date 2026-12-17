@@ -1,4 +1,4 @@
-mod clipboard;
+pub(crate) mod clipboard;
 mod color;
 mod launcher;
 pub(crate) mod notes;

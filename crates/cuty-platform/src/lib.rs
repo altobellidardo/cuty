@@ -1,13 +1,16 @@
 pub mod apps;
 pub mod clipboard;
 pub mod folder_dialog;
+pub mod http;
 pub mod icons;
+pub mod instant;
 pub mod picker;
 pub mod qr;
 pub mod rates;
 pub mod storage;
 pub mod sysmon;
 pub mod system;
+pub mod translate;
 pub mod tray;
 pub mod window;
 
@@ -15,13 +18,17 @@ pub use apps::{
     discover_apps, launch_target, launch_target_as_admin, open_file_location, open_in_terminal,
     resolve_target_path,
 };
-pub use clipboard::{capture_screen_to_clipboard, copy_to_clipboard, read_from_clipboard};
+pub use clipboard::{
+    ClipboardCapture, capture_screen_to_clipboard, copy_image_to_clipboard, copy_to_clipboard,
+    read_clipboard_content, read_from_clipboard,
+};
 pub use folder_dialog::pick_folder_blocking;
 pub use icons::load_or_fetch_favicons;
 pub use picker::pick_screen_color_blocking;
 pub use storage::{
-    config_path, delete_note_file, load_clipboard_history, load_notes, load_or_create_config,
-    load_usage_stats, new_note_id, notes_dir, now_epoch_secs, save_clipboard_history, save_config,
+    clipboard_image_path, config_path, delete_clipboard_images, delete_note_file,
+    load_clipboard_history, load_notes, load_or_create_config, load_usage_stats, new_note_id,
+    notes_dir, now_epoch_secs, save_clipboard_history, save_clipboard_image, save_config,
     save_note, save_usage_stats, sync_launch_at_login,
 };
 pub use system::{
@@ -33,7 +40,7 @@ pub use tray::{
 };
 pub use window::{
     cleanup_backdrop, configure_launcher_window, hide_window, resize_and_center_window,
-    show_window, sync_backdrop, trim_process_memory,
+    set_window_cloaked, show_window, sync_backdrop, trim_process_memory,
 };
 
 #[cfg(test)]

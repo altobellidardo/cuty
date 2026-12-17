@@ -4,7 +4,7 @@ use cuty_core::timer::{format_countdown, format_stopwatch};
 use cuty_platform::{play_timer_alert, show_window, stop_timer_alert, sync_backdrop};
 use gpui::*;
 
-use crate::components::{back_chevron, keycap};
+use crate::components::{back_chevron, keycap, subview_footer_bar, subview_header_bar, subview_shell};
 use crate::theme::*;
 use crate::{CutyLauncher, ViewMode};
 
@@ -400,32 +400,24 @@ impl CutyLauncher {
                     FontWeight::MEDIUM
                 })
                 .text_color(if active {
-                    rgb(0xf4f4f5)
+                    rgb(p.text_primary)
                 } else {
-                    rgb(0xa1a1aa)
+                    rgb(p.text_secondary)
                 })
                 .children(live_dot.then(|| {
                     div()
                         .size(px(6.0))
                         .rounded_full()
                         .bg(rgb(if target == ClockTab::Timer && self.clock.timer_finished {
-                            0xf87171
+                            p.danger
                         } else {
-                            0x34d399
+                            p.success
                         }))
                 }))
                 .child(label)
         };
 
-        let header = div()
-            .flex()
-            .flex_shrink_0()
-            .h(px(HEADER_HEIGHT))
-            .items_center()
-            .justify_between()
-            .px_4()
-            .border_b_1()
-            .border_color(rgba(0xffffff14))
+        let header = subview_header_bar(p)
             .child(
                 div()
                     .flex()
@@ -443,7 +435,7 @@ impl CutyLauncher {
                         div()
                             .text_sm()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(0xf4f4f5))
+                            .text_color(rgb(p.text_primary))
                             .child(if tab == ClockTab::Timer {
                                 "Timer"
                             } else {
@@ -463,7 +455,7 @@ impl CutyLauncher {
                                     .border_1()
                                     .border_color(rgb(p.subtle_border))
                                     .text_xs()
-                                    .text_color(rgb(0xd4d4d8))
+                                    .text_color(rgb(p.keycap_text))
                                     .child(lbl)
                             }),
                     ),
@@ -475,9 +467,9 @@ impl CutyLauncher {
                     .gap_1()
                     .p_0p5()
                     .rounded_lg()
-                    .bg(rgba(0x00000038))
+                    .bg(rgb(p.elevated))
                     .border_1()
-                    .border_color(rgba(0xffffff16))
+                    .border_color(rgb(p.subtle_border))
                     .child(tab_pill(
                         "Timer",
                         ClockTab::Timer,
@@ -518,17 +510,8 @@ impl CutyLauncher {
             .child(keycap("Esc", p))
             .child("Back");
 
-        let footer = div()
-            .flex()
-            .flex_shrink_0()
-            .h(px(FOOTER_HEIGHT))
-            .items_center()
-            .justify_between()
-            .pt_2()
-            .border_t_1()
-            .border_color(rgba(0xffffff14))
-            .text_xs()
-            .text_color(rgb(0x71717a))
+        let footer = subview_footer_bar(p)
+            .text_color(rgb(p.text_muted))
             .child(
                 div()
                     .flex()
@@ -538,7 +521,7 @@ impl CutyLauncher {
                     .child(
                         div()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(0xa1a1aa))
+                            .text_color(rgb(p.text_secondary))
                             .child(if tab == ClockTab::Timer {
                                 "1-6 presets · +1m"
                             } else {
@@ -548,16 +531,7 @@ impl CutyLauncher {
             )
             .child(footer_hints);
 
-        div()
-            .flex()
-            .flex_col()
-            .size_full()
-            .bg(glass(p.surface, self.config.capsule_alpha()))
-            .border_1()
-            .border_color(rgba(0xffffff30))
-            .rounded(px(OUTER_RADIUS))
-            .p(px(OUTER_PADDING))
-            .gap(px(SECTION_GAP))
+        subview_shell(self.config.capsule_alpha(), p)
             .child(header)
             .child(body)
             .child(footer)
@@ -638,7 +612,7 @@ impl CutyLauncher {
                 .text_color(if is_active {
                     rgb(p.accent)
                 } else {
-                    rgb(0xd4d4d8)
+                    rgb(p.keycap_text)
                 })
                 .child(label)
         });
@@ -649,11 +623,11 @@ impl CutyLauncher {
                 .px_4()
                 .py_1p5()
                 .rounded_full()
-                .bg(rgba(0xffffff06))
+                .bg(rgb(p.hover))
                 .border_1()
-                .border_color(rgba(0xffffff0e))
+                .border_color(rgb(p.subtle_border))
                 .text_sm()
-                .text_color(rgb(0x52525b))
+                .text_color(rgb(p.text_muted))
                 .child("Reset")
         } else {
             div()
@@ -665,14 +639,14 @@ impl CutyLauncher {
                 .px_4()
                 .py_1p5()
                 .rounded_full()
-                .bg(rgba(0xffffff0e))
+                .bg(rgb(p.elevated))
                 .border_1()
-                .border_color(rgba(0xffffff20))
-                .hover(|s| s.bg(rgba(0xffffff1a)))
+                .border_color(rgb(p.subtle_border))
+                .hover(move |s| s.bg(rgb(p.active_row_bg)))
                 .active(|s| s.opacity(0.75))
                 .text_sm()
                 .font_weight(FontWeight::MEDIUM)
-                .text_color(rgb(0xe4e4e7))
+                .text_color(rgb(p.text_primary))
                 .child("Reset")
         };
 
@@ -703,23 +677,23 @@ impl CutyLauncher {
                                     .w(px(280.0))
                                     .h(px(3.0))
                                     .rounded_full()
-                                    .bg(rgba(0xffffff14))
+                                    .bg(rgba(p.divider))
                                     .overflow_hidden()
                                     .child(
                                         div()
                                             .h_full()
                                             .w(px(280.0 * ratio))
                                             .rounded_full()
-                                            .bg(rgb(if finished { 0xf87171 } else { p.accent })),
+                                            .bg(rgb(if finished { p.danger } else { p.accent })),
                                     ),
                             )
                             .child(
                                 div()
                                     .text_xs()
                                     .text_color(if finished {
-                                        rgb(0xfca5a5)
+                                        rgb(p.danger_text)
                                     } else {
-                                        rgb(0x8e8e98)
+                                        rgb(p.text_muted)
                                     })
                                     .child(subtitle),
                             ),
@@ -760,14 +734,14 @@ impl CutyLauncher {
                                     .px_3()
                                     .py_1p5()
                                     .rounded_full()
-                                    .bg(rgba(0xffffff0e))
+                                    .bg(rgb(p.elevated))
                                     .border_1()
-                                    .border_color(rgba(0xffffff20))
-                                    .hover(|s| s.bg(rgba(0xffffff1a)))
+                                    .border_color(rgb(p.subtle_border))
+                                    .hover(move |s| s.bg(rgb(p.active_row_bg)))
                                     .active(|s| s.opacity(0.75))
                                     .text_sm()
                                     .font_weight(FontWeight::MEDIUM)
-                                    .text_color(rgb(0xe4e4e7))
+                                    .text_color(rgb(p.text_primary))
                                     .child("+1m"),
                             )
                             .child(reset_btn),
@@ -798,7 +772,7 @@ impl CutyLauncher {
         let (primary_label, primary_bg, primary_fg, primary_border) = if running {
             ("Pause", p.active_row_bg, p.accent, p.active_row_border)
         } else {
-            ("Start", p.accent, 0x09090b, p.accent)
+            ("Start", p.accent, p.accent_fg, p.accent)
         };
 
         let lap_btn = if elapsed_ms == 0 {
@@ -807,11 +781,11 @@ impl CutyLauncher {
                 .px_4()
                 .py_1p5()
                 .rounded_full()
-                .bg(rgba(0xffffff06))
+                .bg(rgb(p.hover))
                 .border_1()
-                .border_color(rgba(0xffffff0e))
+                .border_color(rgb(p.subtle_border))
                 .text_sm()
-                .text_color(rgb(0x52525b))
+                .text_color(rgb(p.text_muted))
                 .child("Lap")
         } else {
             div()
@@ -823,14 +797,14 @@ impl CutyLauncher {
                 .px_4()
                 .py_1p5()
                 .rounded_full()
-                .bg(rgba(0xffffff0e))
+                .bg(rgb(p.elevated))
                 .border_1()
-                .border_color(rgba(0xffffff20))
-                .hover(|s| s.bg(rgba(0xffffff1a)))
+                .border_color(rgb(p.subtle_border))
+                .hover(move |s| s.bg(rgb(p.active_row_bg)))
                 .active(|s| s.opacity(0.75))
                 .text_sm()
                 .font_weight(FontWeight::MEDIUM)
-                .text_color(rgb(0xe4e4e7))
+                .text_color(rgb(p.text_primary))
                 .child("Lap")
         };
 
@@ -840,11 +814,11 @@ impl CutyLauncher {
                 .px_4()
                 .py_1p5()
                 .rounded_full()
-                .bg(rgba(0xffffff06))
+                .bg(rgb(p.hover))
                 .border_1()
-                .border_color(rgba(0xffffff0e))
+                .border_color(rgb(p.subtle_border))
                 .text_sm()
-                .text_color(rgb(0x52525b))
+                .text_color(rgb(p.text_muted))
                 .child("Reset")
         } else {
             div()
@@ -856,14 +830,14 @@ impl CutyLauncher {
                 .px_4()
                 .py_1p5()
                 .rounded_full()
-                .bg(rgba(0xffffff0e))
+                .bg(rgb(p.elevated))
                 .border_1()
-                .border_color(rgba(0xffffff20))
-                .hover(|s| s.bg(rgba(0xffffff1a)))
+                .border_color(rgb(p.subtle_border))
+                .hover(move |s| s.bg(rgb(p.active_row_bg)))
                 .active(|s| s.opacity(0.75))
                 .text_sm()
                 .font_weight(FontWeight::MEDIUM)
-                .text_color(rgb(0xe4e4e7))
+                .text_color(rgb(p.text_primary))
                 .child("Reset")
         };
 

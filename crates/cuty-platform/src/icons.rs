@@ -110,167 +110,10 @@ fn is_valid_png(bytes: &[u8]) -> bool {
     bytes.len() > 24 && &bytes[..8] == b"\x89PNG\r\n\x1a\n"
 }
 
-#[cfg(target_os = "windows")]
 fn fetch_google_favicon_png(host: &str) -> Option<Vec<u8>> {
-    use std::ffi::c_void;
-
-    const WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY: u32 = 4;
-    const INTERNET_DEFAULT_HTTPS_PORT: u16 = 443;
-    const WINHTTP_FLAG_SECURE: u32 = 0x0080_0000;
     const MAX_FAVICON_BYTES: usize = 64 * 1024;
-
-    #[link(name = "winhttp")]
-    unsafe extern "system" {
-        fn WinHttpOpen(
-            psz_agent_w: *const u16,
-            dw_access_type: u32,
-            psz_proxy_w: *const u16,
-            psz_proxy_bypass_w: *const u16,
-            dw_flags: u32,
-        ) -> *mut c_void;
-        fn WinHttpSetTimeouts(
-            h_internet: *mut c_void,
-            n_resolve_timeout: i32,
-            n_connect_timeout: i32,
-            n_send_timeout: i32,
-            n_receive_timeout: i32,
-        ) -> i32;
-        fn WinHttpConnect(
-            h_session: *mut c_void,
-            pswz_server_name: *const u16,
-            n_server_port: u16,
-            dw_reserved: u32,
-        ) -> *mut c_void;
-        fn WinHttpOpenRequest(
-            h_connect: *mut c_void,
-            pwsz_verb: *const u16,
-            pwsz_object_name: *const u16,
-            pwsz_version: *const u16,
-            pwsz_referrer: *const u16,
-            ppwsz_accept_types: *const *const u16,
-            dw_flags: u32,
-        ) -> *mut c_void;
-        fn WinHttpSendRequest(
-            h_request: *mut c_void,
-            lpsz_headers: *const u16,
-            dw_headers_length: u32,
-            lp_optional: *const c_void,
-            dw_optional_length: u32,
-            dw_total_length: u32,
-            dw_context: usize,
-        ) -> i32;
-        fn WinHttpReceiveResponse(h_request: *mut c_void, lp_reserved: *mut c_void) -> i32;
-        fn WinHttpQueryDataAvailable(
-            h_request: *mut c_void,
-            lpdw_number_of_bytes_available: *mut u32,
-        ) -> i32;
-        fn WinHttpReadData(
-            h_request: *mut c_void,
-            lp_buffer: *mut c_void,
-            dw_number_of_bytes_to_read: u32,
-            lpdw_number_of_bytes_read: *mut u32,
-        ) -> i32;
-        fn WinHttpCloseHandle(h_internet: *mut c_void) -> i32;
-    }
-
-    fn utf16_nul(s: &str) -> Vec<u16> {
-        s.encode_utf16().chain(std::iter::once(0)).collect()
-    }
-
-    let agent = utf16_nul("Cuty/0.1");
-    let server = utf16_nul("www.google.com");
-    let verb = utf16_nul("GET");
-    let object_path = utf16_nul(&format!("/s2/favicons?domain={host}&sz=64"));
-
-    // SAFETY: Standard WinHTTP synchronous HTTPS GET with strict handle cleanup and 64KB cap.
-    unsafe {
-        let h_session = WinHttpOpen(
-            agent.as_ptr(),
-            WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
-            std::ptr::null(),
-            std::ptr::null(),
-            0,
-        );
-        if h_session.is_null() {
-            return None;
-        }
-        let _ = WinHttpSetTimeouts(h_session, 4000, 4000, 4000, 4000);
-
-        let h_connect = WinHttpConnect(
-            h_session,
-            server.as_ptr(),
-            INTERNET_DEFAULT_HTTPS_PORT,
-            0,
-        );
-        if h_connect.is_null() {
-            let _ = WinHttpCloseHandle(h_session);
-            return None;
-        }
-
-        let h_request = WinHttpOpenRequest(
-            h_connect,
-            verb.as_ptr(),
-            object_path.as_ptr(),
-            std::ptr::null(),
-            std::ptr::null(),
-            std::ptr::null(),
-            WINHTTP_FLAG_SECURE,
-        );
-        if h_request.is_null() {
-            let _ = WinHttpCloseHandle(h_connect);
-            let _ = WinHttpCloseHandle(h_session);
-            return None;
-        }
-
-        let sent = WinHttpSendRequest(h_request, std::ptr::null(), 0, std::ptr::null(), 0, 0, 0);
-        let received = if sent != 0 {
-            WinHttpReceiveResponse(h_request, std::ptr::null_mut())
-        } else {
-            0
-        };
-
-        let mut body = Vec::new();
-        let mut ok = received != 0;
-        while ok {
-            let mut avail: u32 = 0;
-            if WinHttpQueryDataAvailable(h_request, &raw mut avail) == 0 {
-                ok = false;
-                break;
-            }
-            if avail == 0 {
-                break;
-            }
-            let to_read = (avail as usize).min(MAX_FAVICON_BYTES.saturating_sub(body.len()));
-            if to_read == 0 {
-                break;
-            }
-            let start = body.len();
-            body.resize(start + to_read, 0);
-            let mut read: u32 = 0;
-            if WinHttpReadData(
-                h_request,
-                body[start..].as_mut_ptr().cast::<c_void>(),
-                to_read as u32,
-                &raw mut read,
-            ) == 0
-            {
-                ok = false;
-                break;
-            }
-            body.truncate(start + read as usize);
-        }
-
-        let _ = WinHttpCloseHandle(h_request);
-        let _ = WinHttpCloseHandle(h_connect);
-        let _ = WinHttpCloseHandle(h_session);
-
-        ok.then_some(body)
-    }
-}
-
-#[cfg(not(target_os = "windows"))]
-fn fetch_google_favicon_png(_host: &str) -> Option<Vec<u8>> {
-    None
+    let path = format!("/s2/favicons?domain={host}&sz=64");
+    crate::http::https_get_bytes("www.google.com", &path, MAX_FAVICON_BYTES).ok()
 }
 
 fn icons_cache_dir() -> Option<PathBuf> {
@@ -491,7 +334,7 @@ fn extract_icon_rgba(path: &str) -> Option<Vec<u8>> {
                         let mut any_alpha = false;
                         let mut any_color = false;
 
-                        for (src, dst) in bgra.chunks_exact(4).zip(rgba.chunks_exact_mut(4)) {
+                        for (src, dst) in bgra.as_chunks::<4>().0.iter().zip(rgba.as_chunks_mut::<4>().0.iter_mut()) {
                             dst[0] = src[2]; // R
                             dst[1] = src[1]; // G
                             dst[2] = src[0]; // B
@@ -506,7 +349,7 @@ fn extract_icon_rgba(path: &str) -> Option<Vec<u8>> {
 
                         // Some legacy Win32 icons leave alpha=0 on opaque pixels; fix them cleanly.
                         if !any_alpha && any_color {
-                            for px in rgba.chunks_exact_mut(4) {
+                            for px in rgba.as_chunks_mut::<4>().0 {
                                 if px[0] != 0 || px[1] != 0 || px[2] != 0 {
                                     px[3] = 255;
                                 }
@@ -544,7 +387,7 @@ fn extract_icon_rgba(_path: &str) -> Option<Vec<u8>> {
 }
 
 /// Writes a valid 32-bit RGBA PNG using uncompressed zlib stored blocks (zero external crates).
-fn write_uncompressed_rgba_png(
+pub(crate) fn write_uncompressed_rgba_png(
     path: &Path,
     width: u32,
     height: u32,
@@ -559,16 +402,21 @@ fn write_uncompressed_rgba_png(
         raw.extend_from_slice(&rgba[start..start + row_bytes]);
     }
 
-    // Wrap raw scanlines in a valid zlib stream (stored/uncompressed block).
-    let mut zlib = Vec::with_capacity(raw.len() + 11);
+    // Wrap raw scanlines in a valid zlib stream using stored (uncompressed) deflate blocks
+    // of at most 65535 bytes so arbitrarily large screenshots encode cleanly.
+    let block_count = raw.len().div_ceil(65_535).max(1);
+    let mut zlib = Vec::with_capacity(raw.len() + 6 + block_count * 5);
     zlib.push(0x78); // CMF: deflate, 32K window
     zlib.push(0x01); // FLG: check bits
-    let len = raw.len() as u16;
-    let nlen = !len;
-    zlib.push(0x01); // BFINAL=1, BTYPE=00 (uncompressed)
-    zlib.extend_from_slice(&len.to_le_bytes());
-    zlib.extend_from_slice(&nlen.to_le_bytes());
-    zlib.extend_from_slice(&raw);
+    for (idx, chunk) in raw.chunks(65_535).enumerate() {
+        let is_last = idx + 1 == block_count;
+        zlib.push(u8::from(is_last)); // BFINAL=is_last, BTYPE=00 (uncompressed)
+        let len = chunk.len() as u16;
+        let nlen = !len;
+        zlib.extend_from_slice(&len.to_le_bytes());
+        zlib.extend_from_slice(&nlen.to_le_bytes());
+        zlib.extend_from_slice(chunk);
+    }
     zlib.extend_from_slice(&adler32(&raw).to_be_bytes());
 
     let mut png = Vec::with_capacity(zlib.len() + 64);
@@ -587,6 +435,84 @@ fn write_uncompressed_rgba_png(
     push_png_chunk(&mut png, b"IEND", &[]);
 
     fs::write(path, png)
+}
+
+/// Decodes a PNG written by [`write_uncompressed_rgba_png`] back into `(width, height, rgba)`.
+pub(crate) fn read_uncompressed_rgba_png(path: &Path) -> Option<(u32, u32, Vec<u8>)> {
+    let bytes = fs::read(path).ok()?;
+    if bytes.len() < 33 || &bytes[..8] != b"\x89PNG\r\n\x1a\n" {
+        return None;
+    }
+
+    let mut pos = 8usize;
+    let mut width = 0u32;
+    let mut height = 0u32;
+    let mut idat = Vec::new();
+
+    while pos + 12 <= bytes.len() {
+        let len = u32::from_be_bytes(bytes[pos..pos + 4].try_into().ok()?) as usize;
+        let kind = &bytes[pos + 4..pos + 8];
+        let data_start = pos + 8;
+        let data_end = data_start.checked_add(len)?;
+        if data_end + 4 > bytes.len() {
+            return None;
+        }
+        let data = &bytes[data_start..data_end];
+        if kind == b"IHDR" && data.len() == 13 {
+            width = u32::from_be_bytes(data[0..4].try_into().ok()?);
+            height = u32::from_be_bytes(data[4..8].try_into().ok()?);
+            if data[8] != 8 || data[9] != 6 {
+                return None;
+            }
+        } else if kind == b"IDAT" {
+            idat.extend_from_slice(data);
+        } else if kind == b"IEND" {
+            break;
+        }
+        pos = data_end + 4;
+    }
+
+    if width == 0 || height == 0 || idat.len() < 7 {
+        return None;
+    }
+
+    // Parse zlib stored deflate blocks (skip 2-byte zlib header).
+    let mut z = 2usize;
+    let mut raw = Vec::new();
+    while z + 5 <= idat.len() {
+        let header = idat[z];
+        let bfinal = (header & 1) != 0;
+        let btype = (header >> 1) & 3;
+        if btype != 0 {
+            return None;
+        }
+        let block_len = u16::from_le_bytes([idat[z + 1], idat[z + 2]]) as usize;
+        let block_start = z + 5;
+        let block_end = block_start.checked_add(block_len)?;
+        if block_end > idat.len() {
+            return None;
+        }
+        raw.extend_from_slice(&idat[block_start..block_end]);
+        z = block_end;
+        if bfinal {
+            break;
+        }
+    }
+
+    let row_bytes = (width as usize) * 4;
+    let expected_raw = (height as usize) * (1 + row_bytes);
+    if raw.len() != expected_raw {
+        return None;
+    }
+
+    let mut rgba = Vec::with_capacity((width as usize) * (height as usize) * 4);
+    for row in raw.chunks_exact(1 + row_bytes) {
+        if row[0] != 0 {
+            return None;
+        }
+        rgba.extend_from_slice(&row[1..]);
+    }
+    Some((width, height, rgba))
 }
 
 fn push_png_chunk(out: &mut Vec<u8>, chunk_type: &[u8; 4], data: &[u8]) {

@@ -187,7 +187,7 @@ fn capture_screen_luma() -> Result<(usize, usize, Vec<u8>), String> {
             let pixel_count = (vw as usize) * (vh as usize);
             let bgra = std::slice::from_raw_parts(bits.cast::<u8>(), pixel_count * 4);
             let mut luma = Vec::with_capacity(pixel_count);
-            for px in bgra.chunks_exact(4) {
+            for px in bgra.as_chunks::<4>().0 {
                 let y = ((u32::from(px[2]) * 77 + u32::from(px[1]) * 150 + u32::from(px[0]) * 29)
                     >> 8) as u8;
                 luma.push(y);

@@ -8,7 +8,10 @@ use cuty_platform::{
 use gpui::prelude::FluentBuilder;
 use gpui::*;
 
-use crate::components::{back_chevron, caret, ease_out_cubic, keycap, render_windowed_text_input};
+use crate::components::{
+    back_chevron, caret, ease_out_cubic, keycap, render_windowed_text_input, subview_footer_bar,
+    subview_header_bar, subview_shell,
+};
 use crate::theme::*;
 use crate::views::quicklinks::apply_text_input_key;
 use crate::{CutyLauncher, ViewMode};
@@ -485,6 +488,20 @@ impl CutyLauncher {
                         self.trigger_delete_selected_note(cx);
                         return;
                     }
+                    "backspace"
+                        if self.notes_state.filter.is_empty()
+                            && !mods.control
+                            && !mods.alt
+                            && !mods.platform =>
+                    {
+                        self.notes_state.confirm_delete_id = None;
+                        self.view_mode = ViewMode::Launcher;
+                        self.input.clear();
+                        self.recompute_matches();
+                        self.start_blink_task(cx);
+                        cx.notify();
+                        return;
+                    }
                     _ => {
                         if apply_text_input_key(&mut self.notes_state.filter, key, mods, key_char) {
                             self.notes_state.confirm_delete_id = None;
@@ -598,15 +615,15 @@ impl CutyLauncher {
                             this.select_note_by_id(note_id.clone(), NotesFocus::Body, cx);
                         }))
                         .flex()
-                        .flex_col()
                         .flex_shrink_0()
-                        .justify_center()
-                        .h(px(40.0))
+                        .items_center()
+                        .gap_2()
+                        .h(px(44.0))
                         .px_2()
-                        .rounded_md()
+                        .rounded_lg()
                         .border_1()
                         .border_color(if is_confirming {
-                            rgb(0xf87171)
+                            rgb(p.danger)
                         } else if is_selected {
                             rgb(p.active_row_border)
                         } else {
@@ -623,53 +640,75 @@ impl CutyLauncher {
                             if is_selected || is_confirming {
                                 s
                             } else {
-                                s.bg(rgba(0xffffff12))
+                                s.bg(rgba(p.hover_overlay))
                             }
                         })
                         .child(
                             div()
+                                .flex_shrink_0()
+                                .w(px(3.0))
+                                .h(px(18.0))
+                                .rounded_full()
+                                .bg(if is_confirming {
+                                    rgb(p.danger)
+                                } else if is_selected {
+                                    rgb(p.accent)
+                                } else {
+                                    rgba(0x00000000)
+                                }),
+                        )
+                        .child(
+                            div()
                                 .flex()
-                                .items_center()
-                                .gap_1()
+                                .flex_col()
+                                .flex_1()
                                 .min_w_0()
                                 .overflow_hidden()
-                                .children(note.pinned.then(|| {
-                                    div()
-                                        .flex_shrink_0()
-                                        .text_xs()
-                                        .text_color(rgb(p.accent))
-                                        .child("★")
-                                }))
                                 .child(
                                     div()
-                                        .flex_1()
+                                        .flex()
+                                        .items_center()
+                                        .gap_1()
                                         .min_w_0()
                                         .overflow_hidden()
+                                        .children(note.pinned.then(|| {
+                                            div()
+                                                .flex_shrink_0()
+                                                .text_xs()
+                                                .text_color(rgb(p.accent))
+                                                .child("★")
+                                        }))
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .overflow_hidden()
+                                                .text_xs()
+                                                .font_weight(if is_selected {
+                                                    FontWeight::SEMIBOLD
+                                                } else {
+                                                    FontWeight::MEDIUM
+                                                })
+                                                .text_color(if is_confirming {
+                                                    rgb(0xffffff)
+                                                } else {
+                                                    rgb(p.text_primary)
+                                                })
+                                                .child(title),
+                                        ),
+                                )
+                                .children((!preview.is_empty()).then(|| {
+                                    div()
+                                        .overflow_hidden()
                                         .text_xs()
-                                        .font_weight(if is_selected {
-                                            FontWeight::SEMIBOLD
-                                        } else {
-                                            FontWeight::MEDIUM
-                                        })
                                         .text_color(if is_confirming {
-                                            rgb(0xffffff)
+                                            rgb(0xfecaca)
                                         } else {
-                                            rgb(0xf4f4f5)
+                                            rgb(p.text_muted)
                                         })
-                                        .child(title),
-                                ),
+                                        .child(preview)
+                                })),
                         )
-                        .children((!preview.is_empty()).then(|| {
-                            div()
-                                .overflow_hidden()
-                                .text_xs()
-                                .text_color(if is_confirming {
-                                    rgb(0xfecaca)
-                                } else {
-                                    rgb(0xa1a1aa)
-                                })
-                                .child(preview)
-                        }))
                 })
                 .collect();
 
@@ -684,25 +723,17 @@ impl CutyLauncher {
                 .into_any_element()
         };
 
-        let left_panel_base = div()
+        let left_panel = div()
             .flex()
             .flex_col()
             .flex_shrink_0()
             .w(px(sidebar_w))
             .h_full()
-            .p_1p5()
-            .rounded_lg()
-            .bg(rgb(p.hover))
+            .pr_2()
+            .border_r_1()
+            .border_color(rgba(p.divider))
             .overflow_hidden()
             .child(list_rows_el);
-
-        let left_panel = if list_focused {
-            left_panel_base.border_2().border_color(rgb(p.accent))
-        } else {
-            left_panel_base
-                .border_1()
-                .border_color(rgb(p.subtle_border))
-        };
 
         let active_note = selected_id
             .and_then(|id| self.notes_state.notes.iter().find(|n| n.id == id));
@@ -712,7 +743,7 @@ impl CutyLauncher {
             let is_confirming =
                 self.notes_state.confirm_delete_id.as_deref() == Some(note.id.as_str());
 
-            let title_field_base = div()
+            let title_field = div()
                 .id("note-title-input")
                 .cursor_text()
                 .on_click(cx.listener(|this, _, _, cx| {
@@ -723,33 +754,27 @@ impl CutyLauncher {
                 .flex()
                 .flex_1()
                 .min_w_0()
-                .h(px(28.0))
+                .h(px(30.0))
                 .items_center()
-                .px_2()
+                .px_2p5()
                 .rounded_md()
-                .bg(if title_focused {
-                    rgb(p.active_row_bg)
+                .bg(rgb(p.surface))
+                .border_1()
+                .border_color(if title_focused {
+                    rgb(p.accent)
                 } else {
-                    rgb(p.elevated)
+                    rgb(p.subtle_border)
                 })
                 .overflow_hidden()
                 .child(render_windowed_text_input(
                     &self.notes_state.title_input,
-                    "Title (optional)...",
+                    "Untitled note...",
                     title_focused,
                     self.cursor_visible,
                     36,
                     true,
                     p,
                 ));
-
-            let title_field = if title_focused {
-                title_field_base.border_2().border_color(rgb(p.accent))
-            } else {
-                title_field_base
-                    .border_1()
-                    .border_color(rgb(p.subtle_border))
-            };
 
             let max_cols = self.notes_body_max_cols();
             let visual_override = (self.notes_state.cached_visual_cols == max_cols
@@ -758,15 +783,17 @@ impl CutyLauncher {
             let body_lines = render_textarea_lines(
                 &self.notes_state.body_input,
                 visual_override,
-                self.notes_state.body_scroll_line,
-                visible_body_lines,
-                max_cols,
-                body_focused,
-                self.cursor_visible,
-                p,
+                TextAreaRenderOpts {
+                    scroll_line: self.notes_state.body_scroll_line,
+                    max_lines: visible_body_lines,
+                    max_cols,
+                    is_focused: body_focused,
+                    cursor_visible: self.cursor_visible,
+                    palette: p,
+                },
             );
 
-            let body_box_base = div()
+            let body_box = div()
                 .id("note-body-input")
                 .cursor_text()
                 .on_click(cx.listener(|this, _, _, cx| {
@@ -779,23 +806,9 @@ impl CutyLauncher {
                 .flex_1()
                 .min_h_0()
                 .w_full()
-                .p_2()
-                .rounded_lg()
-                .bg(if body_focused {
-                    rgb(p.active_row_bg)
-                } else {
-                    rgb(p.hover)
-                })
+                .pt_1()
                 .overflow_hidden()
                 .child(body_lines);
-
-            let body_box = if body_focused {
-                body_box_base.border_2().border_color(rgb(p.accent))
-            } else {
-                body_box_base
-                    .border_1()
-                    .border_color(rgb(p.subtle_border))
-            };
 
             div()
                 .flex()
@@ -803,13 +816,25 @@ impl CutyLauncher {
                 .flex_1()
                 .min_w_0()
                 .h_full()
-                .gap_1p5()
+                .gap_2()
+                .p_3()
+                .rounded_lg()
+                .bg(rgb(p.elevated))
+                .border_1()
+                .border_color(if body_focused || title_focused {
+                    rgb(p.accent)
+                } else {
+                    rgb(p.subtle_border)
+                })
                 .child(
                     div()
                         .flex()
                         .flex_shrink_0()
                         .items_center()
                         .gap_1p5()
+                        .pb_2()
+                        .border_b_1()
+                        .border_color(rgba(p.divider))
                         .child(title_field)
                         .child(
                             div()
@@ -825,7 +850,7 @@ impl CutyLauncher {
                                 .bg(if is_pinned {
                                     rgb(p.active_row_bg)
                                 } else {
-                                    rgb(p.elevated)
+                                    rgb(p.surface)
                                 })
                                 .hover(move |s| s.bg(rgb(p.active_row_bg)))
                                 .border_1()
@@ -838,7 +863,7 @@ impl CutyLauncher {
                                 .text_color(if is_pinned {
                                     rgb(p.accent)
                                 } else {
-                                    rgb(0xd4d4d8)
+                                    rgb(p.keycap_text)
                                 })
                                 .child(if is_pinned { "★ Pinned" } else { "Pin" }),
                         )
@@ -853,12 +878,12 @@ impl CutyLauncher {
                                 .px_2()
                                 .py_1()
                                 .rounded_md()
-                                .bg(rgb(p.elevated))
+                                .bg(rgb(p.surface))
                                 .hover(move |s| s.bg(rgb(p.active_row_bg)))
                                 .border_1()
                                 .border_color(rgb(p.subtle_border))
                                 .text_xs()
-                                .text_color(rgb(0xd4d4d8))
+                                .text_color(rgb(p.keycap_text))
                                 .child("Copy"),
                         )
                         .child(
@@ -875,18 +900,18 @@ impl CutyLauncher {
                                 .bg(if is_confirming {
                                     rgb(0xdc2626)
                                 } else {
-                                    rgb(p.elevated)
+                                    rgb(p.surface)
                                 })
                                 .hover(move |s| {
                                     if is_confirming {
                                         s.bg(rgb(0xef4444))
                                     } else {
-                                        s.bg(rgba(0xef444440))
+                                        s.bg(rgba(0xef444428))
                                     }
                                 })
                                 .border_1()
                                 .border_color(if is_confirming {
-                                    rgb(0xf87171)
+                                    rgb(p.danger)
                                 } else {
                                     rgb(p.subtle_border)
                                 })
@@ -899,12 +924,22 @@ impl CutyLauncher {
                                 .text_color(if is_confirming {
                                     rgb(0xffffff)
                                 } else {
-                                    rgb(0xfca5a5)
+                                    rgb(p.danger_text)
                                 })
                                 .child(if is_confirming { "Confirm?" } else { "Del" }),
                         ),
                 )
                 .child(body_box)
+                .with_animation(
+                    (
+                        "note-editor-enter",
+                        note.id
+                            .bytes()
+                            .fold(0usize, |acc, b| acc.wrapping_mul(31).wrapping_add(b as usize)),
+                    ),
+                    Animation::new(Duration::from_millis(115)).with_easing(ease_out_cubic),
+                    |el, delta| el.opacity(0.75 + delta * 0.25),
+                )
                 .into_any_element()
         } else {
             div()
@@ -917,13 +952,13 @@ impl CutyLauncher {
                 .justify_center()
                 .gap_2p5()
                 .rounded_lg()
-                .bg(rgb(p.hover))
+                .bg(rgb(p.elevated))
                 .border_1()
                 .border_color(rgb(p.subtle_border))
                 .child(
                     div()
                         .text_sm()
-                        .text_color(rgb(0xa1a1aa))
+                        .text_color(rgb(p.text_secondary))
                         .child("Capture ideas, snippets, or quick checklists"),
                 )
                 .child(
@@ -940,7 +975,7 @@ impl CutyLauncher {
                         .hover(|s| s.opacity(0.9))
                         .text_xs()
                         .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(0x09090b))
+                        .text_color(rgb(p.accent_fg))
                         .child("+ Create Note (Ctrl+N)"),
                 )
                 .into_any_element()
@@ -953,14 +988,17 @@ impl CutyLauncher {
             format!("{count} notes")
         };
         let footer_status = if let Some(err) = &self.error_message {
-            (err.clone(), 0xf87171)
+            (err.clone(), p.danger)
         } else if let Some(status) = &self.notes_state.status_message {
-            (status.clone(), 0x34d399)
+            (status.clone(), p.success)
         } else if self.notes_state.focus == NotesFocus::Body && active_note.is_some() {
             let (ln, col) = self.notes_state.body_input.cursor_line_col();
-            (format!("{count_label} · Ln {}, Col {}", ln + 1, col + 1), 0xa1a1aa)
+            (
+                format!("{count_label} · Ln {}, Col {}", ln + 1, col + 1),
+                p.text_muted,
+            )
         } else {
-            (count_label, 0xa1a1aa)
+            (count_label, p.text_muted)
         };
 
         let footer_hints = if list_focused {
@@ -968,7 +1006,7 @@ impl CutyLauncher {
                 .flex()
                 .items_center()
                 .gap_2()
-                .text_color(rgb(0xa1a1aa))
+                .text_color(rgb(p.text_muted))
                 .child(keycap("Ctrl+N", p))
                 .child("New")
                 .child(keycap("↵", p))
@@ -982,7 +1020,7 @@ impl CutyLauncher {
                 .flex()
                 .items_center()
                 .gap_2()
-                .text_color(rgb(0xa1a1aa))
+                .text_color(rgb(p.text_muted))
                 .child(keycap("Tab", p))
                 .child("Switch")
                 .child(keycap("Ctrl+P", p))
@@ -993,27 +1031,10 @@ impl CutyLauncher {
                 .child("List")
         };
 
-        div()
-            .flex()
-            .flex_col()
-            .size_full()
-            .bg(glass(p.surface, self.config.capsule_alpha()))
-            .border_1()
-            .border_color(rgba(0xffffff30))
-            .rounded(px(INNER_RADIUS))
-            .p(px(OUTER_PADDING))
-            .gap(px(SECTION_GAP))
+        subview_shell(self.config.capsule_alpha(), p)
             .child(
-                div()
-                    .flex()
-                    .flex_shrink_0()
-                    .h(px(HEADER_HEIGHT))
-                    .items_center()
-                    .justify_between()
+                subview_header_bar(p)
                     .gap_3()
-                    .px_4()
-                    .border_b_1()
-                    .border_color(rgba(0xffffff14))
                     .child(back_chevron("notes-back-btn", p).on_click(cx.listener(
                         |this, _, _, cx| {
                             this.view_mode = ViewMode::Launcher;
@@ -1038,7 +1059,7 @@ impl CutyLauncher {
                             .hover(|s| s.opacity(0.9))
                             .text_xs()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(0x09090b))
+                            .text_color(rgb(p.accent_fg))
                             .child("+ New"),
                     ),
             )
@@ -1053,16 +1074,7 @@ impl CutyLauncher {
                     .child(right_panel),
             )
             .child(
-                div()
-                    .flex()
-                    .flex_shrink_0()
-                    .h(px(FOOTER_HEIGHT))
-                    .items_center()
-                    .justify_between()
-                    .pt_2()
-                    .border_t_1()
-                    .border_color(rgb(p.elevated))
-                    .text_xs()
+                subview_footer_bar(p)
                     .text_color(rgb(footer_status.1))
                     .child(
                         div()
@@ -1217,16 +1229,28 @@ fn cursor_visual_line(visual: &[(usize, usize)], cursor: usize) -> usize {
     visual.len().saturating_sub(1)
 }
 
-fn render_textarea_lines(
-    area: &TextArea,
-    cached_visual: Option<&[(usize, usize)]>,
+struct TextAreaRenderOpts {
     scroll_line: usize,
     max_lines: usize,
     max_cols: usize,
     is_focused: bool,
     cursor_visible: bool,
-    p: ThemePalette,
+    palette: ThemePalette,
+}
+
+fn render_textarea_lines(
+    area: &TextArea,
+    cached_visual: Option<&[(usize, usize)]>,
+    opts: TextAreaRenderOpts,
 ) -> Div {
+    let TextAreaRenderOpts {
+        scroll_line,
+        max_lines,
+        max_cols,
+        is_focused,
+        cursor_visible,
+        palette: p,
+    } = opts;
     let mut col = div()
         .flex()
         .flex_col()
@@ -1260,7 +1284,7 @@ fn render_textarea_lines(
     };
     let selection = area.selection_range();
     let cursor = area.cursor();
-    let active_v_line = cursor_visual_line(&visual, cursor);
+    let active_v_line = cursor_visual_line(visual, cursor);
 
     let start_line = scroll_line.min(visual.len().saturating_sub(1));
     let end_line = (start_line + max_lines).min(visual.len());
@@ -1283,7 +1307,7 @@ fn render_textarea_lines(
             .w_full()
             .overflow_hidden()
             .text_xs()
-            .text_color(rgb(0xf4f4f5));
+            .text_color(rgb(p.text_primary));
 
         if let Some((sel_s, sel_e)) = selection {
             let s = sel_s.clamp(line_start, line_end);

@@ -1,16 +1,19 @@
 use std::time::Duration;
 
-use cuty_core::{BackdropMode, SizePreset, ThemePreset};
+use cuty_core::{BackdropMode, HomeMode, SizePreset, ThemePreset};
 use gpui::prelude::FluentBuilder;
 use gpui::*;
 use gpui_scroll::{ScrollableExt, ScrollbarLayout};
 
-use crate::components::{back_chevron, ease_out_cubic, keycap};
+use crate::components::{
+    back_chevron, ease_out_cubic, footer_status_pill, keycap, subview_footer_bar,
+    subview_header_bar, subview_shell,
+};
 use crate::theme::*;
 use crate::{CutyLauncher, ViewMode};
 
 const HOTKEY_OPTIONS: [&str; 3] = ["Alt+Space", "Ctrl+Space", "Ctrl+Alt+Space"];
-const SETTINGS_SECTIONS: usize = 6;
+const SETTINGS_SECTIONS: usize = 8;
 
 impl CutyLauncher {
     pub(crate) fn handle_settings_key_down(
@@ -19,6 +22,7 @@ impl CutyLauncher {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let max_index = (SETTINGS_SECTIONS - 1) + self.config.hidden_apps.len().saturating_sub(1);
         match key {
             "escape" | "backspace" => {
                 self.view_mode = ViewMode::Launcher;
@@ -29,13 +33,24 @@ impl CutyLauncher {
             }
             "up" => {
                 self.selected_index = self.selected_index.saturating_sub(1);
-                self.settings_scroll.scroll_to_item(self.selected_index);
+                let scroll_idx = if self.selected_index <= 6 || self.config.hidden_apps.is_empty() {
+                    self.selected_index.min(SETTINGS_SECTIONS - 1)
+                } else {
+                    8 + (self.selected_index - 7)
+                };
+                self.settings_scroll.scroll_to_item(scroll_idx);
                 cx.notify();
             }
             "down" => {
-                if self.selected_index + 1 < SETTINGS_SECTIONS {
+                if self.selected_index < max_index {
                     self.selected_index += 1;
-                    self.settings_scroll.scroll_to_item(self.selected_index);
+                    let scroll_idx =
+                        if self.selected_index <= 6 || self.config.hidden_apps.is_empty() {
+                            self.selected_index.min(SETTINGS_SECTIONS - 1)
+                        } else {
+                            8 + (self.selected_index - 7)
+                        };
+                    self.settings_scroll.scroll_to_item(scroll_idx);
                     cx.notify();
                 }
             }
@@ -78,7 +93,30 @@ impl CutyLauncher {
                         self.set_opacity_percent(next, cx);
                     }
                     _ => {
-                        self.toggle_launch_at_login(cx);
+                        if self.selected_index == 5 {
+                            self.toggle_launch_at_login(cx);
+                        } else if self.selected_index == 6 {
+                            let all = HomeMode::ALL;
+                            let cur = all
+                                .iter()
+                                .position(|&m| m == self.config.home_mode)
+                                .unwrap_or(0);
+                            let next = (cur as isize + step).rem_euclid(all.len() as isize) as usize;
+                            self.set_home_mode(all[next], cx);
+                        } else if self.selected_index >= 7 && matches!(key, "enter" | "return" | "space") {
+                            let hidden_idx = self.selected_index - 7;
+                            if hidden_idx < self.config.hidden_apps.len() {
+                                self.config.hidden_apps.remove(hidden_idx);
+                                cuty_platform::save_config(&self.config);
+                                self.recompute_matches();
+                                self.settings_feedback_revision =
+                                    self.settings_feedback_revision.wrapping_add(1);
+                                let new_max = (SETTINGS_SECTIONS - 1)
+                                    + self.config.hidden_apps.len().saturating_sub(1);
+                                self.selected_index = self.selected_index.min(new_max);
+                                cx.notify();
+                            }
+                        }
                     }
                 }
             }
@@ -89,7 +127,8 @@ impl CutyLauncher {
     pub(crate) fn render_settings_view(&self, cx: &mut Context<Self>) -> Div {
         let p = self.palette();
         let body_h = list_height(self.config.size);
-        let focused = self.selected_index.min(SETTINGS_SECTIONS - 1);
+        let max_index = (SETTINGS_SECTIONS - 1) + self.config.hidden_apps.len().saturating_sub(1);
+        let focused = self.selected_index.min(max_index);
 
         let theme_cards = ThemePreset::ALL.into_iter().enumerate().map(|(idx, preset)| {
             let swatch = ThemePalette::from_preset(preset);
@@ -140,11 +179,11 @@ impl CutyLauncher {
                             FontWeight::NORMAL
                         })
                         .text_color(if is_focused {
-                            rgb(0xffffff)
+                            rgb(swatch.text_primary)
                         } else if active {
-                            rgb(0xd4d4d8)
+                            rgb(swatch.text_secondary)
                         } else {
-                            rgb(0xa1a1aa)
+                            rgb(swatch.text_muted)
                         })
                         .child(preset.label()),
                 )
@@ -191,11 +230,11 @@ impl CutyLauncher {
                             FontWeight::NORMAL
                         })
                         .text_color(if is_focused {
-                            rgb(0x09090b)
+                            rgb(p.accent_fg)
                         } else if active {
-                            rgb(0xf4f4f5)
+                            rgb(p.text_primary)
                         } else {
-                            rgb(0xa1a1aa)
+                            rgb(p.text_secondary)
                         })
                         .child(preset.label()),
                 )
@@ -203,9 +242,9 @@ impl CutyLauncher {
                     div()
                         .text_xs()
                         .text_color(if is_focused {
-                            rgb(0x18181b)
+                            rgb(p.accent_fg)
                         } else {
-                            rgb(0x71717a)
+                            rgb(p.text_muted)
                         })
                         .child(format!(
                             "{}px · {} rows",
@@ -254,11 +293,11 @@ impl CutyLauncher {
                     FontWeight::NORMAL
                 })
                 .text_color(if is_focused {
-                    rgb(0x09090b)
+                    rgb(p.accent_fg)
                 } else if active {
-                    rgb(0xf4f4f5)
+                    rgb(p.text_primary)
                 } else {
-                    rgb(0xa1a1aa)
+                    rgb(p.text_secondary)
                 })
                 .child(combo)
         });
@@ -302,11 +341,11 @@ impl CutyLauncher {
                     FontWeight::NORMAL
                 })
                 .text_color(if is_focused {
-                    rgb(0x09090b)
+                    rgb(p.accent_fg)
                 } else if active {
-                    rgb(0xf4f4f5)
+                    rgb(p.text_primary)
                 } else {
-                    rgb(0xa1a1aa)
+                    rgb(p.text_secondary)
                 })
                 .child(mode.label())
         });
@@ -335,7 +374,7 @@ impl CutyLauncher {
                             .h(if is_thumb { px(12.0) } else { px(6.0) })
                             .rounded_sm()
                             .bg(if is_thumb && opacity_focused {
-                                rgb(0xffffff)
+                                rgb(p.text_primary)
                             } else if filled {
                                 rgb(p.accent)
                             } else {
@@ -378,7 +417,7 @@ impl CutyLauncher {
                     .bg(rgb(p.elevated))
                     .text_xs()
                     .font_weight(FontWeight::BOLD)
-                    .text_color(rgb(0xd4d4d8))
+                    .text_color(rgb(p.keycap_text))
                     .child("−"),
             )
             .child(
@@ -404,7 +443,7 @@ impl CutyLauncher {
                     .bg(rgb(p.elevated))
                     .text_xs()
                     .font_weight(FontWeight::BOLD)
-                    .text_color(rgb(0xd4d4d8))
+                    .text_color(rgb(p.keycap_text))
                     .child("+"),
             )
             .child(
@@ -416,10 +455,58 @@ impl CutyLauncher {
                     .text_color(if opacity_focused {
                         rgb(p.accent)
                     } else {
-                        rgb(0xf4f4f5)
+                        rgb(p.text_primary)
                     })
                     .child(format!("{opacity_pct}%")),
             );
+
+        let home_mode_buttons = HomeMode::ALL.into_iter().enumerate().map(|(idx, mode)| {
+            let active = self.config.home_mode == mode;
+            let is_focused = active && focused == 6;
+            div()
+                .id(("home-mode-btn", idx))
+                .cursor_pointer()
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.selected_index = 6;
+                    this.set_home_mode(mode, cx);
+                }))
+                .flex()
+                .flex_1()
+                .items_center()
+                .justify_center()
+                .px_2p5()
+                .py_1()
+                .rounded_lg()
+                .bg(if is_focused {
+                    rgb(p.accent)
+                } else if active {
+                    rgb(p.active_row_bg)
+                } else {
+                    rgb(p.hover)
+                })
+                .border_1()
+                .border_color(if is_focused {
+                    rgb(p.accent)
+                } else if active {
+                    rgb(p.active_row_border)
+                } else {
+                    rgb(p.subtle_border)
+                })
+                .text_xs()
+                .font_weight(if active {
+                    FontWeight::SEMIBOLD
+                } else {
+                    FontWeight::NORMAL
+                })
+                .text_color(if is_focused {
+                    rgb(p.accent_fg)
+                } else if active {
+                    rgb(p.text_primary)
+                } else {
+                    rgb(p.text_secondary)
+                })
+                .child(mode.label())
+        });
 
         let startup_on = self.config.launch_at_login;
         let section_label = |text: &'static str| {
@@ -430,26 +517,9 @@ impl CutyLauncher {
                 .child(text)
         };
 
-        div()
-            .flex()
-            .flex_col()
-            .size_full()
-            .bg(glass(p.surface, self.config.capsule_alpha()))
-            .border_1()
-            .border_color(rgba(0xffffff30))
-            .rounded(px(INNER_RADIUS))
-            .p(px(OUTER_PADDING))
-            .gap(px(SECTION_GAP))
+        subview_shell(self.config.capsule_alpha(), p)
             .child(
-                div()
-                    .flex()
-                    .flex_shrink_0()
-                    .h(px(HEADER_HEIGHT))
-                    .items_center()
-                    .justify_between()
-                    .px_4()
-                    .border_b_1()
-                    .border_color(rgba(0xffffff14))
+                subview_header_bar(p)
                     .child(
                         div()
                             .flex()
@@ -467,7 +537,7 @@ impl CutyLauncher {
                                 div()
                                     .text_sm()
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(rgb(0xf4f4f5))
+                                    .text_color(rgb(p.text_primary))
                                     .child("Cuty Settings"),
                             ),
                     )
@@ -565,7 +635,7 @@ impl CutyLauncher {
                             .child(
                                 div()
                                     .text_xs()
-                                    .text_color(rgb(0xf4f4f5))
+                                    .text_color(rgb(p.text_primary))
                                     .child("Launch at Windows startup"),
                             )
                             .child(
@@ -581,9 +651,9 @@ impl CutyLauncher {
                                     .text_xs()
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(if startup_on {
-                                        rgb(0x09090b)
+                                        rgb(p.accent_fg)
                                     } else {
-                                        rgb(0xa1a1aa)
+                                        rgb(p.text_secondary)
                                     })
                                     .child(if startup_on { "ON" } else { "OFF" })
                                     .map(|el| {
@@ -601,6 +671,104 @@ impl CutyLauncher {
                                     }),
                             ),
                     )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(section_label("HOME LAYOUT"))
+                            .child(div().flex().gap_2().children(home_mode_buttons)),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(section_label("HIDDEN APPS"))
+                            .when(self.config.hidden_apps.is_empty(), |el| {
+                                el.child(
+                                    div()
+                                        .px_3()
+                                        .py_2()
+                                        .rounded_lg()
+                                        .bg(rgb(p.hover))
+                                        .border_2()
+                                        .border_color(if focused == 7 {
+                                            rgb(p.accent)
+                                        } else {
+                                            rgb(p.subtle_border)
+                                        })
+                                        .text_xs()
+                                        .text_color(rgb(p.text_muted))
+                                        .child("No hidden apps (press Tab on any app to hide it)"),
+                                )
+                            }),
+                    )
+                    .children(self.config.hidden_apps.iter().enumerate().map(|(idx, hidden_id)| {
+                        let row_focused = focused == 7 + idx;
+                        let title = self
+                            .items
+                            .iter()
+                            .find(|item| &item.id == hidden_id)
+                            .map(|item| item.title.clone())
+                            .unwrap_or_else(|| hidden_id.clone());
+                        let id_to_unhide = hidden_id.clone();
+                        div()
+                            .id(("unhide-app-row", idx))
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .px_3()
+                            .py_1p5()
+                            .rounded_lg()
+                            .bg(if row_focused {
+                                rgb(p.active_row_bg)
+                            } else {
+                                rgb(p.hover)
+                            })
+                            .border_2()
+                            .border_color(if row_focused {
+                                rgb(p.accent)
+                            } else {
+                                rgb(p.subtle_border)
+                            })
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_weight(if row_focused {
+                                        FontWeight::SEMIBOLD
+                                    } else {
+                                        FontWeight::NORMAL
+                                    })
+                                    .text_color(rgb(p.text_primary))
+                                    .child(title),
+                            )
+                            .child(
+                                div()
+                                    .id(("unhide-app-btn", idx))
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.config
+                                            .hidden_apps
+                                            .retain(|id| id != &id_to_unhide);
+                                        cuty_platform::save_config(&this.config);
+                                        this.recompute_matches();
+                                        this.settings_feedback_revision =
+                                            this.settings_feedback_revision.wrapping_add(1);
+                                        cx.notify();
+                                    }))
+                                    .px_2()
+                                    .py_0p5()
+                                    .rounded_md()
+                                    .bg(rgb(p.active_row_bg))
+                                    .border_1()
+                                    .border_color(rgb(p.active_row_border))
+                                    .text_xs()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(p.accent))
+                                    .child("Unhide"),
+                            )
+                    }))
                     .with_scrollbar("settings-sb", &self.settings_scroll)
                     .h(px(body_h))
                     .flex_shrink_0()
@@ -610,26 +778,26 @@ impl CutyLauncher {
                     .scrollbar_layout(ScrollbarLayout::Reserved),
             )
             .child(
-                div()
-                    .flex()
-                    .flex_shrink_0()
-                    .h(px(FOOTER_HEIGHT))
-                    .items_center()
-                    .justify_between()
-                    .pt_2()
-                    .border_t_1()
-                    .border_color(rgb(p.elevated))
-                    .text_xs()
-                    .text_color(if self.error_message.is_some() {
-                        rgb(0xf87171)
+                subview_footer_bar(p)
+                    .child(if let Some(err) = &self.error_message {
+                        footer_status_pill(err.clone(), p.danger, p.danger).into_any_element()
+                    } else if self.settings_feedback_revision > 0 {
+                        footer_status_pill("Saved to config.toml", p.success, p.text_secondary)
+                            .with_animation(
+                                ("settings-saved-pill", self.settings_feedback_revision),
+                                Animation::new(Duration::from_millis(140))
+                                    .with_easing(ease_out_cubic),
+                                |el, delta| el.opacity(0.45 + delta * 0.55),
+                            )
+                            .into_any_element()
                     } else {
-                        rgb(0x71717a)
+                        footer_status_pill(
+                            "Changes are saved automatically to config.toml",
+                            p.accent,
+                            p.text_muted,
+                        )
+                        .into_any_element()
                     })
-                    .child(
-                        self.error_message
-                            .clone()
-                            .unwrap_or_else(|| "Changes are saved automatically to config.toml".to_owned()),
-                    )
                     .child(
                         div()
                             .flex()

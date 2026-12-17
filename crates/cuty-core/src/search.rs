@@ -517,6 +517,11 @@ fn score_match(title: &str, query_chars: &[char]) -> Option<(i32, Vec<usize>)> {
         return None;
     }
 
+    // Strong boost for exact title/alias matches so e.g. alias "y" beats frecency on "Antigravity".
+    if title_len == query_chars.len() {
+        score += 150;
+    }
+
     // Prefer shorter titles when match quality is otherwise equal.
     score -= (title_len as i32) / 4;
 

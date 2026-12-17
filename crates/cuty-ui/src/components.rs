@@ -5,10 +5,102 @@ use cuty_core::{ItemAction, LauncherItem, ResolvedEntry, input::TextInput};
 use gpui::*;
 
 use crate::icons::{IconName, render_vector_badge};
-use crate::theme::ThemePalette;
+use crate::theme::{
+    FOOTER_HEIGHT, HEADER_HEIGHT, INNER_RADIUS, OUTER_PADDING, SECTION_GAP, ThemePalette, glass,
+};
 
 pub fn ease_out_cubic(t: f32) -> f32 {
     1.0 - (1.0 - t).powi(3)
+}
+
+/// Outer glass card container shared by all subviews.
+pub fn subview_shell(alpha: u8, p: ThemePalette) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .size_full()
+        .bg(glass(p.surface, alpha))
+        .border_1()
+        .border_color(rgba(p.selected_border))
+        .rounded(px(INNER_RADIUS))
+        .p(px(OUTER_PADDING))
+        .gap(px(SECTION_GAP))
+}
+
+/// Unified header bar shared by subviews.
+pub fn subview_header_bar(p: ThemePalette) -> Div {
+    div()
+        .flex()
+        .flex_shrink_0()
+        .h(px(HEADER_HEIGHT))
+        .items_center()
+        .justify_between()
+        .px_4()
+        .border_b_1()
+        .border_color(rgba(p.divider))
+}
+
+/// Unified footer bar shared by subviews.
+pub fn subview_footer_bar(p: ThemePalette) -> Div {
+    div()
+        .flex()
+        .flex_shrink_0()
+        .h(px(FOOTER_HEIGHT))
+        .items_center()
+        .justify_between()
+        .pt_2()
+        .border_t_1()
+        .border_color(rgba(p.divider))
+        .text_xs()
+        .text_color(rgb(p.text_muted))
+}
+
+/// Compact status pill with leading indicator dot.
+pub fn status_pill(
+    label: impl Into<SharedString>,
+    dot_color: u32,
+    bg_color: u32,
+    border_color: u32,
+    text_color: u32,
+) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap_1p5()
+        .px_2()
+        .py_0p5()
+        .rounded_full()
+        .bg(rgb(bg_color))
+        .border_1()
+        .border_color(rgb(border_color))
+        .child(div().size(px(6.0)).rounded_full().bg(rgb(dot_color)))
+        .child(
+            div()
+                .text_xs()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(rgb(text_color))
+                .child(label.into()),
+        )
+}
+
+/// Unified compact footer feedback indicator with leading dot.
+pub fn footer_status_pill(
+    label: impl Into<SharedString>,
+    dot_color: u32,
+    text_color: u32,
+) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap_1p5()
+        .child(div().size(px(6.0)).rounded_full().bg(rgb(dot_color)))
+        .child(
+            div()
+                .text_xs()
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(rgb(text_color))
+                .child(label.into()),
+        )
 }
 
 /// Renders the mirrored back chevron (`‹`) matching Home's forward prompt (`›`).
@@ -23,7 +115,7 @@ pub fn back_chevron(id: &'static str, p: ThemePalette) -> Stateful<Div> {
         .items_center()
         .justify_center()
         .rounded_md()
-        .hover(move |s| s.bg(rgba(0xffffff12)))
+        .hover(move |s| s.bg(rgba(p.hover_overlay)))
         .text_lg()
         .font_weight(FontWeight::BOLD)
         .text_color(rgb(p.accent))
@@ -41,11 +133,15 @@ fn google_g_icon() -> Arc<Image> {
     .clone()
 }
 
-pub fn render_highlighted_title(title: &str, matched_indices: &[usize], accent: u32) -> Div {
+pub fn render_highlighted_title(
+    title: &str,
+    matched_indices: &[usize],
+    p: ThemePalette,
+) -> Div {
     let mut container = div().flex().min_w_0().overflow_hidden().items_center().text_sm();
 
     if matched_indices.is_empty() {
-        return container.text_color(rgb(0xf4f4f5)).child(title.to_owned());
+        return container.text_color(rgb(p.text_primary)).child(title.to_owned());
     }
 
     let mut current_run = String::new();
@@ -60,7 +156,7 @@ pub fn render_highlighted_title(title: &str, matched_indices: &[usize], accent: 
 
         if idx > 0 && is_match != current_is_match {
             let segment = std::mem::take(&mut current_run);
-            container = container.child(style_title_segment(segment, current_is_match, accent));
+            container = container.child(style_title_segment(segment, current_is_match, p));
         }
 
         current_is_match = is_match;
@@ -68,20 +164,20 @@ pub fn render_highlighted_title(title: &str, matched_indices: &[usize], accent: 
     }
 
     if !current_run.is_empty() {
-        container = container.child(style_title_segment(current_run, current_is_match, accent));
+        container = container.child(style_title_segment(current_run, current_is_match, p));
     }
 
     container
 }
 
-fn style_title_segment(text: String, is_match: bool, accent: u32) -> Div {
+fn style_title_segment(text: String, is_match: bool, p: ThemePalette) -> Div {
     if is_match {
         div()
-            .text_color(rgb(accent))
+            .text_color(rgb(p.accent))
             .font_weight(FontWeight::SEMIBOLD)
             .child(text)
     } else {
-        div().text_color(rgb(0xf4f4f5)).child(text)
+        div().text_color(rgb(p.text_primary)).child(text)
     }
 }
 
@@ -134,7 +230,7 @@ pub fn render_row_icon(
             .border_1()
             .border_color(rgb(p.subtle_border))
             .text_sm()
-            .text_color(rgb(0xf4f4f5))
+            .text_color(rgb(p.text_primary))
             .child(glyph.clone())
             .into_any_element();
     }
@@ -235,7 +331,7 @@ pub fn keycap(label: &'static str, p: ThemePalette) -> Div {
         .border_1()
         .border_color(rgb(p.subtle_border))
         .text_xs()
-        .text_color(rgb(0xd4d4d8))
+        .text_color(rgb(p.keycap_text))
         .child(label)
 }
 
@@ -256,7 +352,7 @@ pub fn render_windowed_text_input(
         .min_w_0()
         .overflow_hidden()
         .items_center()
-        .text_color(rgb(0xf4f4f5));
+        .text_color(rgb(p.text_primary));
     let mut row = if compact_text {
         base.text_xs()
     } else {

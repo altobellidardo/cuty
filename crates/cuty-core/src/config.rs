@@ -1,24 +1,24 @@
 use crate::quicklinks::{Quicklink, QuicklinkKind, next_quicklink_id};
 
-/// Curated dark theme presets for Cuty.
+/// Curated theme presets for Cuty.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ThemePreset {
     #[default]
     Obsidian,
     Midnight,
     Nord,
-    Rose,
+    Paper,
 }
 
 impl ThemePreset {
-    pub const ALL: [Self; 4] = [Self::Obsidian, Self::Midnight, Self::Nord, Self::Rose];
+    pub const ALL: [Self; 4] = [Self::Obsidian, Self::Midnight, Self::Nord, Self::Paper];
 
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Obsidian => "obsidian",
             Self::Midnight => "midnight",
             Self::Nord => "nord",
-            Self::Rose => "rose",
+            Self::Paper => "paper",
         }
     }
 
@@ -27,7 +27,7 @@ impl ThemePreset {
             Self::Obsidian => "Obsidian",
             Self::Midnight => "Midnight",
             Self::Nord => "Nord",
-            Self::Rose => "Rose",
+            Self::Paper => "Paper",
         }
     }
 
@@ -35,7 +35,7 @@ impl ThemePreset {
         match s.trim().to_ascii_lowercase().as_str() {
             "midnight" => Self::Midnight,
             "nord" => Self::Nord,
-            "rose" => Self::Rose,
+            "paper" => Self::Paper,
             _ => Self::Obsidian,
         }
     }
@@ -140,6 +140,39 @@ impl BackdropMode {
     }
 }
 
+/// Home screen layout when the search input is empty.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum HomeMode {
+    #[default]
+    List,
+    Zen,
+}
+
+impl HomeMode {
+    pub const ALL: [Self; 2] = [Self::List, Self::Zen];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::List => "list",
+            Self::Zen => "zen",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::List => "List",
+            Self::Zen => "Zen",
+        }
+    }
+
+    pub fn parse(s: &str) -> Self {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "zen" => Self::Zen,
+            _ => Self::List,
+        }
+    }
+}
+
 /// Basic user configuration persisted in `%APPDATA%\cuty\config.toml`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Config {
@@ -148,8 +181,11 @@ pub struct Config {
     pub theme: ThemePreset,
     pub size: SizePreset,
     pub backdrop: BackdropMode,
+    pub home_mode: HomeMode,
     /// Card surface opacity percentage (`40..=100`, default `80`).
     pub opacity_percent: u8,
+    /// Application IDs hidden from launcher search results.
+    pub hidden_apps: Vec<String>,
     /// User-defined folder and web link quicklinks searchable in the launcher.
     pub quicklinks: Vec<Quicklink>,
 }
@@ -162,7 +198,9 @@ impl Default for Config {
             theme: ThemePreset::Obsidian,
             size: SizePreset::Standard,
             backdrop: BackdropMode::Subtle,
+            home_mode: HomeMode::List,
             opacity_percent: 80,
+            hidden_apps: Vec::new(),
             quicklinks: Vec::new(),
         }
     }
@@ -187,7 +225,7 @@ impl Config {
              # Supported hotkeys: Alt+Space, Ctrl+Space, Ctrl+Alt+Space\n\
              hotkey = \"{}\"\n\
              launch_at_login = {}\n\
-             # Themes: obsidian, midnight, nord, rose\n\
+             # Themes: obsidian, midnight, nord, paper\n\
              theme = \"{}\"\n\
              # Window size: compact, standard, large\n\
              size = \"{}\"\n\
@@ -202,6 +240,18 @@ impl Config {
             self.backdrop.as_str(),
             self.opacity_percent.clamp(40, 100),
         );
+        if self.home_mode != HomeMode::List {
+            out.push_str(&format!("home_mode = \"{}\"\n", self.home_mode.as_str()));
+        }
+
+        if !self.hidden_apps.is_empty() {
+            let encoded: Vec<String> = self
+                .hidden_apps
+                .iter()
+                .map(|id| format_toml_string(id))
+                .collect();
+            out.push_str(&format!("hidden_apps = [{}]\n", encoded.join(", ")));
+        }
 
         if !self.quicklinks.is_empty() {
             out.push_str("\n# Custom quicklinks (folders & web links)\n");
@@ -333,6 +383,7 @@ impl Config {
                 "theme" => config.theme = ThemePreset::parse(&val),
                 "size" => config.size = SizePreset::parse(&val),
                 "backdrop" => config.backdrop = BackdropMode::parse(&val),
+                "home_mode" => config.home_mode = HomeMode::parse(&val),
                 "opacity" => {
                     config.opacity_percent = if let Ok(n) = val.parse::<u8>() {
                         n.clamp(40, 100)
@@ -345,6 +396,7 @@ impl Config {
                         }
                     };
                 }
+                "hidden_apps" => config.hidden_apps = parse_toml_string_array(val_trimmed),
                 _ => {}
             }
         }

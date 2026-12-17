@@ -4,13 +4,15 @@ pub mod color;
 pub mod config;
 pub mod currency;
 pub mod input;
+pub mod instant;
 pub mod notes;
 pub mod quicklinks;
 pub mod search;
 pub mod symbols;
 pub mod timer;
+pub mod translate;
 
-pub use config::{BackdropMode, Config, SizePreset, ThemePreset};
+pub use config::{BackdropMode, Config, HomeMode, SizePreset, ThemePreset};
 pub use notes::{Note, TextArea, resolve_note_query};
 pub use quicklinks::{
     Quicklink, QuicklinkKind, default_name_for_target, expand_quicklink_url, format_aliases,
@@ -253,7 +255,9 @@ mod tests {
             theme: ThemePreset::Nord,
             size: SizePreset::Large,
             backdrop: BackdropMode::Strong,
+            home_mode: HomeMode::Zen,
             opacity_percent: 65,
+            hidden_apps: vec!["calc".to_owned(), "notepad".to_owned()],
             quicklinks: vec![
                 Quicklink {
                     id: "ql:1".to_owned(),
@@ -360,5 +364,31 @@ Projects = 'C:\\Users\\Dardo\\Documents\\projects'\n\
     fn percent_encodes_reserved_and_unicode_characters() {
         assert_eq!(percent_encode("a + b & c"), "a+%2B+b+%26+c");
         assert_eq!(percent_encode("café"), "caf%C3%A9");
+    }
+
+    #[test]
+    fn exact_alias_match_outranks_frequently_used_partial_match() {
+        let items = vec![
+            LauncherItem {
+                id: "antigravity".into(),
+                title: "Antigravity".into(),
+                subtitle: "Application".into(),
+                aliases: Vec::new(),
+                action: ItemAction::Launch("antigravity".into()),
+            },
+            LauncherItem {
+                id: "ql:yt".into(),
+                title: "YouTube".into(),
+                subtitle: "youtube.com".into(),
+                aliases: vec!["yt".into(), "y".into()],
+                action: ItemAction::OpenUrl("https://youtube.com".into()),
+            },
+        ];
+        let mut usage = UsageStats::default();
+        for _ in 0..20 {
+            usage.record_launch("antigravity");
+        }
+        let results = fuzzy_search(&items, "y", &usage);
+        assert_eq!(results[0].item.id, "ql:yt");
     }
 }

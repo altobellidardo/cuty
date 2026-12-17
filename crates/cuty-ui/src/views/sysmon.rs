@@ -1,7 +1,9 @@
 use cuty_platform::sysmon::{kill_process, sample_system};
 use gpui::*;
 
-use crate::components::{back_chevron, keycap};
+use crate::components::{
+    back_chevron, keycap, status_pill, subview_footer_bar, subview_header_bar, subview_shell,
+};
 use crate::theme::*;
 use crate::{CutyLauncher, ViewMode};
 
@@ -86,13 +88,13 @@ impl CutyLauncher {
                             div()
                                 .text_xs()
                                 .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(rgb(0xa1a1aa))
+                                .text_color(rgb(p.text_secondary))
                                 .child(label),
                         )
                         .child(
                             div()
                                 .text_xs()
-                                .text_color(rgb(0x71717a))
+                                .text_color(rgb(p.text_muted))
                                 .child(detail),
                         ),
                 )
@@ -100,7 +102,7 @@ impl CutyLauncher {
                     div()
                         .text_xl()
                         .font_weight(FontWeight::BOLD)
-                        .text_color(rgb(0xf4f4f5))
+                        .text_color(rgb(p.text_primary))
                         .child(value),
                 )
                 .child(
@@ -162,7 +164,7 @@ impl CutyLauncher {
                             .child(
                                 div()
                                     .text_sm()
-                                    .text_color(rgb(0xf4f4f5))
+                                    .text_color(rgb(p.text_primary))
                                     .child(proc_info.name.clone()),
                             )
                             .child(
@@ -182,26 +184,9 @@ impl CutyLauncher {
             })
             .collect();
 
-        div()
-            .flex()
-            .flex_col()
-            .size_full()
-            .bg(glass(p.surface, self.config.capsule_alpha()))
-            .border_1()
-            .border_color(rgba(0xffffff30))
-            .rounded(px(INNER_RADIUS))
-            .p(px(OUTER_PADDING))
-            .gap(px(SECTION_GAP))
+        subview_shell(self.config.capsule_alpha(), p)
             .child(
-                div()
-                    .flex()
-                    .flex_shrink_0()
-                    .h(px(HEADER_HEIGHT))
-                    .items_center()
-                    .justify_between()
-                    .px_4()
-                    .border_b_1()
-                    .border_color(rgba(0xffffff14))
+                subview_header_bar(p)
                     .child(
                         div()
                             .flex()
@@ -219,16 +204,17 @@ impl CutyLauncher {
                                 div()
                                     .text_sm()
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(rgb(0xf4f4f5))
+                                    .text_color(rgb(p.text_primary))
                                     .child("System Resource Monitor"),
                             ),
                     )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(rgb(0x71717a))
-                            .child("Live · 1s"),
-                    ),
+                    .child(status_pill(
+                        "Live · 1s",
+                        p.success,
+                        p.active_row_bg,
+                        p.active_row_border,
+                        p.success,
+                    )),
             )
             .child(
                 div()
@@ -257,34 +243,25 @@ impl CutyLauncher {
                                     self.sysmon.ram_used_gb, self.sysmon.ram_total_gb
                                 ),
                                 ram_pct,
-                                0x34d399,
+                                p.success,
                             )),
                     )
                     .child(
                         div()
                             .text_xs()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(0x71717a))
+                            .text_color(rgb(p.text_muted))
                             .px_1()
                             .child("TOP PROCESSES BY RAM"),
                     )
                     .child(div().flex().flex_col().gap_1().children(proc_rows)),
             )
             .child(
-                div()
-                    .flex()
-                    .flex_shrink_0()
-                    .h(px(FOOTER_HEIGHT))
-                    .items_center()
-                    .justify_between()
-                    .pt_2()
-                    .border_t_1()
-                    .border_color(rgb(p.elevated))
-                    .text_xs()
+                subview_footer_bar(p)
                     .text_color(if self.error_message.is_some() {
-                        rgb(0xf87171)
+                        rgb(p.danger)
                     } else {
-                        rgb(0x71717a)
+                        rgb(p.text_muted)
                     })
                     .child(
                         self.error_message
